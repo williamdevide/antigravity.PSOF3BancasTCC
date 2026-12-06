@@ -1263,6 +1263,148 @@ def test_escrita_atomica_e_autocura_avaliacoes_json_corrompido(tmp_path, monkeyp
     assert erros == []
 
 
+def test_auditoria_php_supabase_rest_sem_falso_positivo_json_e_alerta_sb_secret(tmp_path, monkeypatch):
+    """
+    Garante que um projeto PHP migrado para PostgREST/Supabase (com STORAGE_PATH mantido apenas
+    para upload/compatibilidade, caminhos Windows '\\' no ZIP e chave sb_secret_ em config privada):
+    1) Não gere falso positivo de persistência local 'storage/*.json';
+    2) Detecte CRUD completo via cliente REST genérico (ga_db_request + $map + rpc/*next*id);
+    3) Consulte as tabelas online no Supabase via apikey e não trave com 4/5 tabelas online;
+    4) Dispare alerta de segurança para sb_secret_ exposta no arquivo privado, ignorando .example.php.
+    """
+    import zipfile
+    from backend.app import tcc_auditor
+    from backend.app.auditoria_profunda import analisar_correspondencia_der_e_crud_zip
+    from backend.app.models import AuditoriaTecnicaDetalhada
+
+    zip_path = tmp_path / "guardiao_v36.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(
+            "includes\\bootstrap.php",
+            """<?php
+define('ROOT_PATH', dirname(__DIR__));
+define('STORAGE_PATH', ROOT_PATH.'/storage');
+require_once ROOT_PATH.'/config/supabase.php';
+require_once __DIR__.'/supabase_server.php';
+function read_store(string $name): array { return ga_db_read_store($name); }
+function add_store(string $name, array $row): int { return ga_db_create($name, $row); }
+function mutate_store(string $name, callable $action) { return $action(read_store($name)); }
+""",
+        )
+        zf.writestr(
+            "config\\supabase.php",
+            """<?php
+define('SUPABASE_URL', 'https://exemplo123456.supabase.co');
+function supabase_insert(string $table, array $row): array {
+    $allowed = ['denuncias', 'contatos'];
+    return [];
+}
+""",
+        )
+        zf.writestr(
+            "config\\guardiao_supabase_private.php",
+            """<?php
+return ['secret_key' => 'sb_secret_FakeKeyParaTesteAutomatizado9999'];
+""",
+        )
+        zf.writestr(
+            "config\\guardiao_supabase_private.example.php",
+            """<?php
+// Preencha com sua chave service_role no servidor
+return ['secret_key' => 'SUA_CHAVE_SERVICE_ROLE_DO_SUPABASE'];
+""",
+        )
+        zf.writestr(
+            "includes\\supabase_server.php",
+            """<?php
+function ga_db_request(string $method, string $path, array $query = [], ?array $body = null): array {
+    $base = rtrim(SUPABASE_URL, '/').'/rest/v1/';
+    return [];
+}
+function ga_store_table(string $name): string {
+    $map = [
+        'ong_accounts' => 'ongs',
+        'denuncias' => 'denuncias',
+    ];
+    return $map[$name] ?? '';
+}
+function ga_db_read_store(string $name): array {
+    $table = ga_store_table($name);
+    return ga_db_request('GET', $table, ['select' => '*']);
+}
+function ga_db_create(string $name, array $row): int {
+    $table = ga_store_table($name);
+    $id = (int)(ga_db_request('POST', 'rpc/ga_next_local_id', [], ['p_store' => $name])[0]['ga_next_local_id'] ?? 0);
+    ga_db_request('POST', $table, [], $row);
+    ga_db_request('POST', 'auditoria', [], ['entidade' => $name]);
+    return $id;
+}
+function ga_db_update_row(string $name, int $id, array $row): void {
+    $table = ga_store_table($name);
+    ga_db_request('PATCH', $table, ['local_id' => 'eq.'.$id], $row);
+}
+function ga_db_remove_row(string $name, int $id): void {
+    $table = ga_store_table($name);
+    ga_db_request('DELETE', $table, ['local_id' => 'eq.'.$id]);
+}
+""",
+        )
+
+    class FakeSupaResp:
+        def __init__(self, status_code: int, content_range: str = ""):
+            self.status_code = status_code
+            self.headers = {"Content-Range": content_range} if content_range else {}
+            self.text = '{"code":"PGRST205"}' if status_code == 404 else "[]"
+
+    class FakeSupaClient:
+        def __init__(self, timeout=6.0):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, headers=None):
+            assert headers and headers.get("apikey") == "sb_secret_FakeKeyParaTesteAutomatizado9999"
+            if "/solicitacoes_adocao?" in url:
+                return FakeSupaResp(404)
+            return FakeSupaResp(206, "0-0/5")
+
+    monkeypatch.setattr(tcc_auditor.httpx, "Client", FakeSupaClient)
+
+    det = AuditoriaTecnicaDetalhada(
+        sql_tabelas=["ongs", "denuncias", "auditoria", "ga_id_sequences", "solicitacoes_adocao"],
+        sql_tabelas_qtd=5,
+        sql_inserts_por_tabela={
+            "ongs": 5,
+            "denuncias": 9,
+            "auditoria": 48,
+            "ga_id_sequences": 9,
+            "solicitacoes_adocao": 0,
+        },
+        sql_total_registros_inseridos=71,
+    )
+    tcc_auditor._analisar_arquivo_zip(zip_path, det)
+    analisar_correspondencia_der_e_crud_zip(zip_path, "ongs denuncias auditoria ga_id_sequences", det, {})
+
+    assert det.usa_arquivos_json_locais_no_servidor is False
+    assert det.usa_localstorage_indevido is False
+    assert det.tabelas_sql_presentes_online_qtd == 4
+    assert det.tabelas_sql_gravadas_pelo_codigo_qtd == 4
+    assert det.tabelas_sql_consumidas_pelo_codigo_qtd == 3
+    assert det.tabelas_ciclo_completo_qtd == 3
+    assert det.inviabiliza_finalizacao_persistencia is False
+    assert det.backend_crud_resumo["select"] >= 3
+    assert det.backend_crud_resumo["insert"] >= 4
+    assert det.backend_crud_resumo["update"] >= 3
+    assert det.backend_crud_resumo["delete"] >= 2
+    assert any("sb_secret_" in a and "guardiao_supabase_private.php" in a for a in det.zip_alertas_seguranca)
+    assert not any(".example.php" in a for a in det.zip_alertas_seguranca)
+
+
+
 
 
 

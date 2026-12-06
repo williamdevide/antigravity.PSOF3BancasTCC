@@ -715,6 +715,7 @@ def _analisar_arquivo_zip(
 
     supa_url_encontrada: str = ""
     supa_key_encontrada: str = ""
+    supa_secret_key_encontrada: str = ""
     fb_project_encontrado: str = ""
     usa_firestore_users_doc: bool = False
 
@@ -776,7 +777,7 @@ def _analisar_arquivo_zip(
                 i
                 for i in infos
                 if not any(
-                    ign in i.filename.lower()
+                    ign in i.filename.replace("\\", "/").lower()
                     for ign in ("node_modules/", ".git/", "/dist/", "/build/", "__pycache__/", "/www/", "/.angular/")
                 )
             ]
@@ -787,8 +788,9 @@ def _analisar_arquivo_zip(
 
             for info in arquivos_uteis:
                 nome = info.filename
-                nome_lower = nome.lower()
-                nome_curto = "/".join(nome.split("/")[-3:])
+                nome_norm = nome.replace("\\", "/")
+                nome_lower = nome_norm.lower()
+                nome_curto = "/".join(nome_norm.split("/")[-3:])
                 suf = Path(nome).suffix.lower() or "sem_ext"
                 exts[suf] = exts.get(suf, 0) + 1
 
@@ -929,6 +931,19 @@ def _analisar_arquivo_zip(
                     if m_pub_key and not supa_key_encontrada:
                         supa_key_encontrada = m_pub_key.group(1)
 
+                    if ".example." not in nome_lower:
+                        m_sec_key = re.search(r"(sb_secret_[A-Za-z0-9_\-]{15,})", codigo_txt)
+                        if m_sec_key and "nunca deve ser substituída por sb_secret_" not in codigo_txt:
+                            provedores_banco.add("Supabase (PostgreSQL Cloud)")
+                            if not supa_secret_key_encontrada:
+                                supa_secret_key_encontrada = m_sec_key.group(1)
+                            alerta_sec = (
+                                f"Chave secreta do Supabase ('sb_secret_...') exposta em {nome_curto} dentro do ZIP entregue "
+                                f"(remova do pacote e rotacione a credencial)"
+                            )
+                            if alerta_sec not in det.zip_alertas_seguranca:
+                                det.zip_alertas_seguranca.append(alerta_sec)
+
                     for m_fb in re.findall(r"projectId\s*:\s*['\"]([^'\"]+)['\"]", codigo_txt):
                         if "VITE_FIREBASE" not in m_fb:
                             provedores_banco.add("Google Firebase Cloud Firestore")
@@ -949,7 +964,16 @@ def _analisar_arquivo_zip(
                         continue
 
                     # 2. Detectar persistência em arquivos JSON locais no servidor (ex.: Guardião Animal storage/*.json)
-                    if "STORAGE_PATH" in codigo_txt and ("function read_store" in codigo_txt or "function mutate_store" in codigo_txt):
+                    usa_io_json_local = (
+                        ".json" in codigo_txt
+                        or "json_store(" in codigo_txt
+                        or any(op in codigo_txt for op in ("fwrite(", "file_put_contents(", "stream_get_contents(", "fopen("))
+                    )
+                    if (
+                        "STORAGE_PATH" in codigo_txt
+                        and ("function read_store" in codigo_txt or "function mutate_store" in codigo_txt)
+                        and usa_io_json_local
+                    ):
                         det.usa_arquivos_json_locais_no_servidor = True
                         if nome_curto not in arqs_json_local:
                             arqs_json_local.append(f"{nome_curto} (lê/grava em storage/*.json local)")
@@ -993,6 +1017,49 @@ def _analisar_arquivo_zip(
                                 tabelas_allowed_php_insert.add(t_alw)
                         if "CURLOPT_HTTPGET" in codigo_txt or "supabase_select" in codigo_txt or "supabase_fetch" in codigo_txt:
                             possui_select_supabase_php = True
+
+                    # Padrão REST PHP / PostgREST genérico (ex.: ga_db_request('GET'|'POST'|'PATCH'|'DELETE', 'tabela') + $map)
+                    for m_req in re.finditer(
+                        r"\b[a-zA-Z0-9_]*request\(\s*['\"](GET|POST|PUT|PATCH|DELETE)['\"]\s*,\s*['\"]([a-zA-Z0-9_]+)['\"]",
+                        codigo_txt,
+                        re.IGNORECASE,
+                    ):
+                        metodo_req = m_req.group(1).upper()
+                        tab_req = m_req.group(2).lower()
+                        if tab_req in mapa_leitura_cod and metodo_req == "GET":
+                            possui_select_supabase_php = True
+                            ref = f"{nome_curto} (REST GET)"
+                            if ref not in mapa_leitura_cod[tab_req]:
+                                mapa_leitura_cod[tab_req].append(ref)
+                        elif tab_req in mapa_gravacao_cod and metodo_req in ("POST", "PUT", "PATCH", "DELETE"):
+                            ref = f"{nome_curto} (REST {metodo_req})"
+                            if ref not in mapa_gravacao_cod[tab_req]:
+                                mapa_gravacao_cod[tab_req].append(ref)
+
+                    if "/rest/v1/" in codigo_txt:
+                        tem_get_var = bool(re.search(r"\b[a-zA-Z0-9_]*request\(\s*['\"]GET['\"]\s*,\s*\$?[a-zA-Z_][a-zA-Z0-9_]*", codigo_txt, re.IGNORECASE))
+                        tem_write_var = bool(re.search(r"\b[a-zA-Z0-9_]*request\(\s*['\"](?:POST|PUT|PATCH|DELETE)['\"]\s*,\s*\$?[a-zA-Z_][a-zA-Z0-9_]*", codigo_txt, re.IGNORECASE))
+                        if tem_get_var or tem_write_var:
+                            for m_map in re.finditer(r"(?:=>|:)\s*['\"]([a-zA-Z0-9_]+)['\"]", codigo_txt):
+                                tab_m = m_map.group(1).lower()
+                                if tab_m in mapa_leitura_cod and tem_get_var:
+                                    possui_select_supabase_php = True
+                                    ref = f"{nome_curto} (REST GET)"
+                                    if ref not in mapa_leitura_cod[tab_m]:
+                                        mapa_leitura_cod[tab_m].append(ref)
+                                if tab_m in mapa_gravacao_cod and tem_write_var:
+                                    ref = f"{nome_curto} (REST POST/PATCH/DELETE)"
+                                    if ref not in mapa_gravacao_cod[tab_m]:
+                                        mapa_gravacao_cod[tab_m].append(ref)
+
+                    if re.search(r"['\"]rpc/[a-zA-Z0-9_]*next[a-zA-Z0-9_]*id['\"]", codigo_txt, re.IGNORECASE):
+                        for tab_seq in det.sql_tabelas:
+                            if tab_seq.endswith(("_sequences", "_seq")):
+                                ref_rpc = f"{nome_curto} (PostgREST RPC)"
+                                if ref_rpc not in mapa_gravacao_cod[tab_seq]:
+                                    mapa_gravacao_cod[tab_seq].append(ref_rpc)
+                                if ref_rpc not in mapa_leitura_cod[tab_seq]:
+                                    mapa_leitura_cod[tab_seq].append(ref_rpc)
 
                     # Padrão Firebase Firestore: doc(db, 'users', uid) ou doc(db, USERS_COLLECTION, uid) com getDoc e setDoc/updateDoc
                     if "doc(db, 'users'" in codigo_txt or 'doc(db, "users"' in codigo_txt or "USERS_COLLECTION" in codigo_txt:
@@ -1052,9 +1119,13 @@ def _analisar_arquivo_zip(
                         trecho = "\n".join(linhas_cod[:28])
                         snippets_codigo.append((nome, trecho))
 
-                    if "service_role" in codigo_txt and "nunca deve ser substituída por sb_secret_ / service_role" not in codigo_txt:
+                    if (
+                        ".example." not in nome_lower
+                        and "service_role" in codigo_txt
+                        and "nunca deve ser substituída por sb_secret_ / service_role" not in codigo_txt
+                    ):
                         det.zip_alertas_seguranca.append(
-                            f"Menção a 'service_role' detectada em {nome}"
+                            f"Menção a 'service_role' detectada em {nome_curto}"
                         )
 
             det.zip_extensoes = dict(sorted(exts.items(), key=lambda x: -x[1])[:10])
@@ -1140,16 +1211,19 @@ def _analisar_arquivo_zip(
             presente_online = True
             status_online = "Presente e Ativo no MySQL Cloud (InfinityFree / site.je)"
             evidencia_str = f"InfinityFree Cloud (site.je) | Gravação: {', '.join(arqs_grav[:2]) or 'INSERT/UPDATE/FK no código'} | Consumo: {', '.join(arqs_leit[:2]) or 'SELECT no código'}"
-        elif supa_url_encontrada and supa_key_encontrada:
+        elif supa_url_encontrada and (supa_key_encontrada or supa_secret_key_encontrada):
+            chave_supa_consulta = supa_key_encontrada or supa_secret_key_encontrada
+            headers_supa = {
+                "apikey": chave_supa_consulta,
+                "Prefer": "count=exact",
+            }
+            if chave_supa_consulta.startswith("eyJ"):
+                headers_supa["Authorization"] = f"Bearer {chave_supa_consulta}"
             try:
                 with httpx.Client(timeout=6.0) as client:
                     r_tab = client.get(
                         f"{supa_url_encontrada}/rest/v1/{tab}?select=*&limit=1",
-                        headers={
-                            "apikey": supa_key_encontrada,
-                            "Authorization": f"Bearer {supa_key_encontrada}",
-                            "Prefer": "count=exact",
-                        },
+                        headers=headers_supa,
                     )
                     if r_tab.status_code in (200, 206):
                         presente_online = True
@@ -1319,7 +1393,10 @@ def _analisar_arquivo_zip(
         (not det.banco_exclusivo_nuvem)
         and (
             persistencia_info_inicial["severa"]
-            or det.tabelas_sql_presentes_online_qtd < det.sql_tabelas_qtd
+            or (
+                det.sql_tabelas_qtd > 0
+                and det.tabelas_sql_presentes_online_qtd < max(1, (det.sql_tabelas_qtd * 7) // 10)
+            )
             or not provedores_banco
         )
     )

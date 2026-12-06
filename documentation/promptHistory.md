@@ -986,6 +986,24 @@ não altere nada fora da pagina do aluno, o restante deve manter-se igual.
    - Disparo do webhook de auto-deploy A.C.O. (`POST https://147.15.2.73.sslip.io/api/webhooks/github/bancas`) e validação ao vivo da página de produção e `/api/health`.
 
 
+---
+
+## Sessão 43 — Aprimoramento do Motor de Auditoria de Persistência REST/Supabase e Reauditoria do Grupo 03 (Guardião Animal) (06/12/2026)
+
+### Prompt 43
+```text
+/agente-orquestrador /grill-me /goal no sistema online existe uma pasta de um grupo chamada "Banca02-Grupo03-Guardião Animal-(Arthur, Davi K, Vinicius)" esse grupo quando entregou a primeira vez o sistema não gravava no bd e nem lia dele, usava somente localstorage. pedi para que corrigissem. me enviaram o arquivo zip corrigido. reabri a banca, apaguei o zip original e coloquei o novo arquivo. ao mandar reanalisar me diz que ainda tem o mesmo problema. tentei analisar o codigo manualmente e me parece que corrigiram. quero que você reanalise desse grupo, me diga se continua incorreto ou se é nossa ferramenta que precisa melhorar.
+```
+
+### Decisões Consolidadas (/grill-me)
+1. **Diagnóstico do Novo ZIP do Guardião Animal (`Dec 6 14:42`) e Supabase Online:**
+   - Confirmado que o grupo corrigiu a persistência em `includes/bootstrap.php` (V36) e `includes/supabase_server.php`, migrando 100% de `storage/*.json` para PostgREST no Supabase (`https://znuwnuktnqogevwisqbj.supabase.co/rest/v1/`), com **11/12 tabelas** presentes e populadas online (apenas `solicitacoes_adocao` retorna HTTP 404).
+   - Identificadas 4 limitações no motor da ferramenta: falso positivo de `STORAGE_PATH` sem I/O JSON em `bootstrap.php`, ausência de suporte a clientes REST PHP genéricos (`ga_db_request` + `$map` + RPC), ignorância da chave `sb_secret_` na consulta read-only e falta de normalização de separadores `\` em entradas ZIP do Windows.
+2. **Aprimoramento da Ferramenta, Teste Regressivo e Reauditoria em Produção:**
+   - Corrigir os 4 pontos em `backend/app/tcc_auditor.py` e `backend/app/auditoria_profunda.py`, incluindo alerta de segurança quando `sb_secret_` vazar dentro do ZIP entregue (sem acusar arquivos `.example.php`).
+   - Adicionar teste regressivo em `backend/tests/test_backend.py`, publicar na VM Oracle e reauditar o grupo `I2DEV-B_Grupo03`.
+
+
 
 
 

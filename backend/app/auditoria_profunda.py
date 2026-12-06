@@ -1165,7 +1165,8 @@ def analisar_correspondencia_der_e_crud_zip(
                 if info.is_dir():
                     continue
                 fn = info.filename
-                fn_low = fn.lower()
+                fn_norm = fn.replace("\\", "/")
+                fn_low = fn_norm.lower()
                 if any(
                     ign in fn_low
                     for ign in ("node_modules/", ".git/", "/dist/", "/build/", "__pycache__/", "/www/", "/.angular/")
@@ -1173,7 +1174,7 @@ def analisar_correspondencia_der_e_crud_zip(
                     continue
 
                 suf = Path(fn).suffix.lower()
-                nome_curto = "/".join(fn.split("/")[-2:])
+                nome_curto = "/".join(fn_norm.split("/")[-2:])
 
                 if suf in (".html", ".tsx", ".jsx", ".vue") and not fn_low.endswith((".test.tsx", ".spec.tsx")):
                     if any(k in fn_low for k in ("page", "pages/", "views/", "screens/", ".html")) or fn_low.count("/") <= 2:
@@ -1217,7 +1218,7 @@ def analisar_correspondencia_der_e_crud_zip(
                     tem_trat_erro = True
                 if any(k in txt_low for k in ("@media", "md:", "lg:", "sm:", "viewport", "bootstrap", "ion-grid", "grid-cols")):
                     tem_responsivo = True
-                if any(k in txt_low for k in ("fetch(", "axios.", "httpclient", "supabase.from(", "supabase_insert", "pdo(", "mysqli", "setdoc(", "getdoc(")):
+                if any(k in txt_low for k in ("fetch(", "axios.", "httpclient", "supabase.from(", "supabase_insert", "ga_db_request", "/rest/v1/", "pdo(", "mysqli", "setdoc(", "getdoc(")):
                     tem_api_calls = True
 
                 # Detecção precisa de DB_HOST configurado no código
@@ -1262,6 +1263,48 @@ def analisar_correspondencia_der_e_crud_zip(
                             crud_por_tabela[tab]["select"] = True
                         if ".delete(" in trecho:
                             crud_por_tabela[tab]["delete"] = True
+
+                # Padrão REST PHP / PostgREST genérico (chamadas diretas e clientes genéricos com $map)
+                for m_req in re.finditer(
+                    r"\b[a-zA-Z0-9_]*request\(\s*['\"](GET|POST|PUT|PATCH|DELETE)['\"]\s*,\s*['\"]([a-zA-Z0-9_]+)['\"]",
+                    txt,
+                    re.I,
+                ):
+                    met = m_req.group(1).upper()
+                    t_req = m_req.group(2).lower()
+                    if t_req in crud_por_tabela:
+                        if met == "GET":
+                            crud_por_tabela[t_req]["select"] = True
+                        elif met == "POST":
+                            crud_por_tabela[t_req]["insert"] = True
+                        elif met in ("PATCH", "PUT"):
+                            crud_por_tabela[t_req]["update"] = True
+                        elif met == "DELETE":
+                            crud_por_tabela[t_req]["delete"] = True
+
+                if "/rest/v1/" in txt:
+                    tem_g = bool(re.search(r"\b[a-zA-Z0-9_]*request\(\s*['\"]GET['\"]\s*,\s*\$?[a-zA-Z_][a-zA-Z0-9_]*", txt, re.I))
+                    tem_p = bool(re.search(r"\b[a-zA-Z0-9_]*request\(\s*['\"]POST['\"]\s*,\s*\$?[a-zA-Z_][a-zA-Z0-9_]*", txt, re.I))
+                    tem_u = bool(re.search(r"\b[a-zA-Z0-9_]*request\(\s*['\"](?:PATCH|PUT)['\"]\s*,\s*\$?[a-zA-Z_][a-zA-Z0-9_]*", txt, re.I))
+                    tem_d = bool(re.search(r"\b[a-zA-Z0-9_]*request\(\s*['\"]DELETE['\"]\s*,\s*\$?[a-zA-Z_][a-zA-Z0-9_]*", txt, re.I))
+                    if tem_g or tem_p or tem_u or tem_d:
+                        for m_map in re.finditer(r"(?:=>|:)\s*['\"]([a-zA-Z0-9_]+)['\"]", txt):
+                            t_m = m_map.group(1).lower()
+                            if t_m in crud_por_tabela:
+                                if tem_g:
+                                    crud_por_tabela[t_m]["select"] = True
+                                if tem_p:
+                                    crud_por_tabela[t_m]["insert"] = True
+                                if tem_u:
+                                    crud_por_tabela[t_m]["update"] = True
+                                if tem_d:
+                                    crud_por_tabela[t_m]["delete"] = True
+
+                if re.search(r"['\"]rpc/[a-zA-Z0-9_]*next[a-zA-Z0-9_]*id['\"]", txt, re.I):
+                    for t_seq in crud_por_tabela:
+                        if t_seq.endswith(("_sequences", "_seq")):
+                            crud_por_tabela[t_seq]["select"] = True
+                            crud_por_tabela[t_seq]["update"] = True
     except Exception:
         pass
 
