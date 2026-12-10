@@ -2051,6 +2051,56 @@ def test_fluxo_revisados_negado_agendamento_e_confronto_reapresentacao():
         salvar_avaliacoes_salvas(salvas_rest)
 
 
+def test_aceitar_todos_revisados_em_lote_preservando_status_nota():
+    """Garante que o aceite em lote marca grupos com revisados/ como aceitos sem alterar status_liberacao_nota."""
+    import shutil
+    from backend.app.config_manager import ler_avaliacoes_salvas, salvar_avaliacoes_salvas
+    from backend.app.tcc_auditor import resolver_ou_criar_pasta_revisados
+
+    gid = "I2DEV-A_Grupo01"
+    salvas_orig = ler_avaliacoes_salvas()
+    registro_orig = dict(salvas_orig[gid]) if gid in salvas_orig else None
+    pasta_rev = None
+    pasta_grupo = None
+
+    try:
+        r_up = client.post(
+            f"/api/bancas/{gid}/revisados",
+            files=[("arquivos", ("correcao_tcc.pdf", b"%PDF-1.4\ncorrecao", "application/pdf"))],
+        )
+        assert r_up.status_code == 200
+        pasta_rev, pasta_grupo, _, _ = resolver_ou_criar_pasta_revisados(gid, criar_se_ausente=False)
+
+        # Forçar status inicial 'Nota Retida (Pendências)' para garantir que não será alterado
+        salvas_mid = ler_avaliacoes_salvas()
+        salvas_mid[gid]["status_liberacao_nota"] = "Nota Retida (Pendências)"
+        salvas_mid[gid]["status_liberacao_manual"] = "Nota Retida (Pendências)"
+        salvar_avaliacoes_salvas(salvas_mid)
+
+        r_lote = client.post("/api/bancas/revisados/aceitar-todos-recebidos")
+        assert r_lote.status_code == 200
+        dados = r_lote.json()
+        assert dados["ok"] is True
+        assert gid in dados["grupos_atualizados"]
+
+        r_banca = client.get(f"/api/bancas/{gid}").json()
+        assert r_banca["revisao_pos_banca"]["aceito"] is True
+        assert r_banca["revisao_pos_banca"]["status"] == "aceito"
+        assert r_banca["revisao_pos_banca"]["arquivos_qtd"] == 1
+        assert r_banca["status_liberacao_nota"] == "Nota Retida (Pendências)"
+    finally:
+        if pasta_rev and pasta_rev.exists():
+            shutil.rmtree(pasta_rev, ignore_errors=True)
+        if pasta_grupo and pasta_grupo.exists() and not any(pasta_grupo.iterdir()):
+            shutil.rmtree(pasta_grupo, ignore_errors=True)
+        salvas_rest = ler_avaliacoes_salvas()
+        if registro_orig is not None:
+            salvas_rest[gid] = registro_orig
+        else:
+            salvas_rest.pop(gid, None)
+        salvar_avaliacoes_salvas(salvas_rest)
+
+
 
 
 

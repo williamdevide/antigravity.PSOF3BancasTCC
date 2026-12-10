@@ -33,6 +33,7 @@ from .config_manager import (
     ler_avaliacoes_salvas,
     ler_env,
     ler_env_bruto,
+    obter_raiz_projeto,
     resolver_pasta_tcc,
     salvar_avaliacoes_salvas,
 )
@@ -4154,3 +4155,112 @@ def atualizar_adiamento_data_futura_backend(
     salvas[grupo_id] = av.model_dump()
     salvar_avaliacoes_salvas(salvas)
     return av
+
+
+def aceitar_todos_revisados_recebidos_backend(
+    autor: str = "Prof. William Devidé Komel",
+) -> dict[str, Any]:
+    """
+    Marca como 'Arquivos Revisados Aceitos' (aceito=True, status='aceito') todos os grupos
+    que já possuem arquivos enviados em revisados/ (ou contabilizados em avaliacoes.json),
+    preservando integralmente o status atual de liberação da nota de cada grupo.
+    """
+    with _AUDITOR_SYNC_LOCK:
+        salvas = ler_avaliacoes_salvas()
+        agora = datetime.now().isoformat(timespec="seconds")
+        autor_limpo = (autor or "").strip() or "Prof. William Devidé Komel"
+        atualizados: list[str] = []
+        alterou_salvas = False
+
+        for idx, meta in enumerate(CRONOGRAMA_OFICIAL_BANCAS, start=1):
+            gid = meta["id"]
+            pasta_rev, pasta_grupo, _, _ = resolver_ou_criar_pasta_revisados(
+                gid, criar_se_ausente=False
+            )
+            nomes_rev = _listar_arquivos_reais_dir(pasta_rev)
+
+            registro = salvas.get(gid)
+            av: AvaliacaoGrupoModel | None = None
+            if registro:
+                try:
+                    av = AvaliacaoGrupoModel(**registro)
+                except Exception:
+                    av = None
+
+            qtd_existente = av.revisao_pos_banca.arquivos_qtd if av else 0
+            possui_revisados = len(nomes_rev) > 0 or qtd_existente > 0
+            if not possui_revisados:
+                continue
+
+            if av is None:
+                pasta_orig_ativa = (
+                    pasta_grupo
+                    if pasta_grupo and _pasta_possui_arquivos_reais(pasta_grupo)
+                    else None
+                )
+                av = auditar_grupo_individual(meta, pasta_orig_ativa, ordem_apresentacao=idx)
+
+            ja_aceito = bool(
+                av.revisao_pos_banca.aceito and av.revisao_pos_banca.status == "aceito"
+            )
+            nomes_finais = nomes_rev if nomes_rev else list(av.revisao_pos_banca.arquivos_nomes)
+            qtd_final = len(nomes_rev) if nomes_rev else max(qtd_existente, len(nomes_finais))
+
+            if ja_aceito and av.revisao_pos_banca.arquivos_qtd == qtd_final:
+                continue
+
+            av.revisao_pos_banca.arquivos_qtd = qtd_final
+            av.revisao_pos_banca.arquivos_nomes = nomes_finais
+            av.revisao_pos_banca.aceito = True
+            av.revisao_pos_banca.status = "aceito"
+            if not av.revisao_pos_banca.observacao_professor.strip():
+                av.revisao_pos_banca.observacao_professor = (
+                    "Arquivos revisados aceitos pelo professor."
+                )
+            av.revisao_pos_banca.avaliado_por = (
+                av.revisao_pos_banca.avaliado_por.strip() or autor_limpo
+            )
+            av.revisao_pos_banca.avaliado_em = av.revisao_pos_banca.avaliado_em or agora
+            av.revisao_pos_banca.atualizado_em = agora
+
+            salvas[gid] = av.model_dump()
+            atualizados.append(gid)
+            alterou_salvas = True
+
+        if alterou_salvas:
+            salvar_avaliacoes_salvas(salvas)
+
+        return {
+            "ok": True,
+            "atualizados_qtd": len(atualizados),
+            "grupos_atualizados": atualizados,
+        }
+
+
+def executar_migracao_revisados_aceitos_uma_vez() -> dict[str, Any]:
+    """
+    Executa uma única vez no servidor o aceite em lote de todos os grupos que já
+    enviaram arquivos revisados antes desta atualização, gravando um marcador em disco.
+    """
+    pasta_dados = obter_raiz_projeto() / "backend" / "data"
+    pasta_dados.mkdir(parents=True, exist_ok=True)
+    marcador = pasta_dados / ".migracao_revisados_aceitos_v1.done"
+    if marcador.exists():
+        return {"ok": True, "ja_executada": True, "atualizados_qtd": 0, "grupos_atualizados": []}
+
+    resultado = aceitar_todos_revisados_recebidos_backend()
+    try:
+        marcador.write_text(
+            json.dumps(
+                {
+                    "executado_em": datetime.now().isoformat(timespec="seconds"),
+                    **resultado,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    return {"ja_executada": False, **resultado}

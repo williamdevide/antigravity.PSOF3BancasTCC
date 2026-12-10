@@ -1162,3 +1162,25 @@ vamos tratar também de cada parte da auditoria, quero construir uma tela de con
 5. **Nova Tela `Parâmetros da Auditoria` (estilo `AdminGradingCriteriaView` do `SQLEditor`):**
    - Criado `backend/app/auditoria_parametros.py` com 3 perfis de rigor (`Leve`, `Normal`, `Rigoroso`), 5 blocos configuráveis (Cortes MSEP, Entregas/Nomenclatura, Monografia/ABNT, Banco de Dados/Persistência + Whitelists de `localStorage` e Hosts/VMs confiáveis, Deploy/GitHub/Slides) integrados diretamente em `tcc_auditor.py`, com endpoints `GET/PUT/POST /api/auditoria/parametros` e backup em `psof3_config/auditoria_parametros`.
    - Criado `frontend/src/components/ParametrosAuditoriaView.tsx` com seletor de 3 perfis, editor de chips de Whitelists, Simulador de Impacto em Tempo Real, Salvar/Recarregar/Restaurar Padrões e atalho para reauditar bancas pendentes.
+
+---
+
+## Sessão 50 — Refinamento da Visão Individual do Aluno no Expandir e Aceite em Lote de Arquivos Revisados (10/12/2026)
+
+### Prompt 50 (10/12/2026 - 15:00)
+```text
+/agente-orquestrador /grill-me /goal no card no portal do aluno, quando entro como professor exibe a media do grupo e quando clico no expandir exibe as notas de cada integrante. mas agora quando entro como um aluno, no card exibe a media do grupo, mas no expandir exibe o aluno mas com as notas do grupo e não com suas notas individuais.
+outra coisa, para todos os grupos que já enviaram arquivos revisados, considere os arquivos revisados aceitos
+```
+
+### Decisões Consolidadas (/grill-me) e Implementação:
+1. **Visão Estritamente Individual no Card e no Modal Expandir (`StudentLandingPage.tsx`, `statusBanca.ts`):**
+   - Em `resolverDadosBancaRealizada` (`StudentLandingPage.tsx`), garantida a preservação/reconciliação da `matricula` de cada integrante mesmo quando o snapshot consolidado do Firestore (`integrantes_medias`) omitir a matrícula, impedindo qualquer *fallback* para a média coletiva no card do aluno.
+   - No **Card Compacto**, o aluno autenticado visualiza **Sua Nota Liberada** (nota individual) e o professor visualiza a **Nota do Grupo Liberada**.
+   - No **Modal Expandir**, os 5 cards superiores da Média do Grupo são exibidos **somente para docentes** (`isDocenteLogado`); para o aluno logado, o modal exibe diretamente a seção **Seu Desempenho Individual** sem repetição visual, mantendo os parciais P1–P4 individuais e o botão `Critérios MSEP`.
+2. **Aceite em Lote de Todos os Arquivos Revisados Já Enviados (`tcc_auditor.py`, `main.py`, `App.tsx`, `statusBanca.ts`):**
+   - Implementada `aceitar_todos_revisados_recebidos_backend()` e migração idempotente `executar_migracao_revisados_aceitos_uma_vez()` (executada automaticamente uma única vez na inicialização do servidor fora de `pytest`), além do endpoint `POST /api/bancas/revisados/aceitar-todos-recebidos`.
+   - Todos os grupos que já possuem arquivos revisados recebem `aceito: true` (`Arquivos Revisados Aceitos`), **preservando integralmente o status atual de liberação da nota de cada grupo**.
+   - Criado helper `resolverRevisaoPosBancaMaisRecente` em `frontend/src/utils/statusBanca.ts` e sincronização automática em `App.tsx` para propagar o aceite ao Cloud Firestore (`psof3_sessoes_banca`) quando o Professor Titular acessar o sistema.
+3. **Validação:**
+   - Novo teste unitário `test_aceitar_todos_revisados_em_lote_preservando_status_nota` em `backend/tests/test_backend.py` (`24/24` testes aprovados no `pytest`), `oxlint -D no-unused-vars` (0 erros) e `vite build`.

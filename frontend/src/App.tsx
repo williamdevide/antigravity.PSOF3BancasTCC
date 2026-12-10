@@ -59,7 +59,11 @@ import { ModalReauditoria } from './components/ModalReauditoria';
 import { PainelBancaConsolidada } from './components/PainelBancaConsolidada';
 import { ParametrosAuditoriaView } from './components/ParametrosAuditoriaView';
 import { StudentLandingPage, type AlunoSimulacaoOpcao } from './components/StudentLandingPage';
-import { formatarDataCurtaBr, resolverShapeRevisaoPosBanca } from './utils/statusBanca';
+import {
+  formatarDataCurtaBr,
+  resolverRevisaoPosBancaMaisRecente,
+  resolverShapeRevisaoPosBanca,
+} from './utils/statusBanca';
 import { TelaAguardandoAutorizacao } from './components/TelaAguardandoAutorizacao';
 import { APP_VERSION } from './config/version';
 import { api } from './services/api';
@@ -332,15 +336,21 @@ export function App() {
       }
       const fbTs = Math.max(dataIsoMs(fb.atualizado_em), dataIsoMs(fb.auditado_em));
       const bkTs = Math.max(dataIsoMs(b.atualizado_em), dataIsoMs(b.auditado_em));
+      const revisaoConciliada = resolverRevisaoPosBancaMaisRecente(
+        fb.revisao_pos_banca,
+        b.revisao_pos_banca,
+      );
       if (fbTs > bkTs) {
         return {
           ...b,
           ...fb,
+          revisao_pos_banca: revisaoConciliada ?? fb.revisao_pos_banca ?? b.revisao_pos_banca,
           sincronizado_firebase: true,
         };
       }
       return {
         ...b,
+        revisao_pos_banca: revisaoConciliada ?? b.revisao_pos_banca,
         sincronizado_firebase: b.sincronizado_firebase || fb.sincronizado_firebase,
         firebase_sync_em: b.firebase_sync_em || fb.firebase_sync_em,
       };
@@ -899,6 +909,34 @@ export function App() {
     );
     return () => unsub();
   }, [podeLerFirestoreBancas]);
+
+  // Propaga automaticamente para o Cloud Firestore o aceite em lote de arquivos revisados gravado no backend (preservando o status atual da nota)
+  const revisadosAceitosSyncRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isProfessorTitular || !usuarioAuth || !podeLerFirestoreBancas || bancasBackend.length === 0) {
+      return;
+    }
+    bancasBackend.forEach((b) => {
+      const revBk = b.revisao_pos_banca;
+      if (!revBk?.aceito || (revBk.arquivos_qtd || 0) <= 0) return;
+      const sessaoB = mapaSessoesBanca[b.id];
+      const revSes = sessaoB?.revisao_pos_banca;
+      if (revSes?.aceito && (revSes.arquivos_qtd || 0) >= (revBk.arquivos_qtd || 0)) {
+        return;
+      }
+      const chave = `${b.id}|${revBk.arquivos_qtd}|${revBk.avaliado_em || revBk.atualizado_em || 'aceito'}`;
+      if (revisadosAceitosSyncRef.current.has(chave)) return;
+      revisadosAceitosSyncRef.current.add(chave);
+      void sincronizarRevisaoPosBancaFirestore(
+        b,
+        sessaoB || null,
+        sessaoB?.banca_consolidada || null,
+        usuarioAuth,
+        revBk,
+        null,
+      );
+    });
+  }, [isProfessorTitular, usuarioAuth, podeLerFirestoreBancas, bancasBackend, mapaSessoesBanca]);
 
   // Escutar a sessão ao vivo da banca do grupo selecionado no Firestore (somente após autorização)
   useEffect(() => {
@@ -3504,7 +3542,10 @@ export function App() {
                                           {statusFinalApresentado}
                                         </span>
                                         {(() => {
-                                          const revCard = sessaoB?.revisao_pos_banca || b.revisao_pos_banca;
+                                          const revCard = resolverRevisaoPosBancaMaisRecente(
+                                            sessaoB?.revisao_pos_banca,
+                                            b.revisao_pos_banca,
+                                          );
                                           const shapeRevLista = resolverShapeRevisaoPosBanca(
                                             bancaJaRealizada,
                                             statusFinalApresentado,
@@ -3685,8 +3726,10 @@ export function App() {
                                 Banca: {grupoAtual.data_banca} ({grupoAtual.horario})
                               </span>
                               {bancaJaRealizadaAtual ? (() => {
-                                const revAtualHeader =
-                                  sessaoAtual?.revisao_pos_banca || grupoAtual.revisao_pos_banca;
+                                const revAtualHeader = resolverRevisaoPosBancaMaisRecente(
+                                  sessaoAtual?.revisao_pos_banca,
+                                  grupoAtual.revisao_pos_banca,
+                                );
                                 const shapeRevHeader = resolverShapeRevisaoPosBanca(
                                   bancaJaRealizadaAtual,
                                   statusFinalGrupoAtual,
@@ -3791,14 +3834,18 @@ export function App() {
                               >
                                 <FileCheck2 className="h-3.5 w-3.5 text-emerald-700" />
                                 <span>Arquivos Revisados</span>
-                                {(sessaoAtual?.revisao_pos_banca?.arquivos_qtd ??
-                                  grupoAtual.revisao_pos_banca?.arquivos_qtd ??
-                                  0) > 0 && (
-                                  <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-white">
-                                    {sessaoAtual?.revisao_pos_banca?.arquivos_qtd ??
-                                      grupoAtual.revisao_pos_banca?.arquivos_qtd}
-                                  </span>
-                                )}
+                                {(() => {
+                                  const revBtn = resolverRevisaoPosBancaMaisRecente(
+                                    sessaoAtual?.revisao_pos_banca,
+                                    grupoAtual.revisao_pos_banca,
+                                  );
+                                  const qtdRevBtn = revBtn?.arquivos_qtd ?? 0;
+                                  return qtdRevBtn > 0 ? (
+                                    <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-white">
+                                      {qtdRevBtn}
+                                    </span>
+                                  ) : null;
+                                })()}
                               </button>
                             )}
                             {grupoAtual.entregue_na_pasta && (
@@ -4478,8 +4525,10 @@ export function App() {
 
                             {/* Bloco de Considerações sobre Arquivos Revisados Recebidos & Agendamento de Nova Apresentação */}
                             {bancaJaRealizadaAtual && (() => {
-                              const revDir =
-                                sessaoAtual?.revisao_pos_banca || grupoAtual.revisao_pos_banca;
+                              const revDir = resolverRevisaoPosBancaMaisRecente(
+                                sessaoAtual?.revisao_pos_banca,
+                                grupoAtual.revisao_pos_banca,
+                              );
                               const shapeRevDir = resolverShapeRevisaoPosBanca(
                                 bancaJaRealizadaAtual,
                                 statusFinalGrupoAtual,
@@ -6169,14 +6218,18 @@ export function App() {
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Reapresentação &amp; Revisados
-                      {(sessaoAtual?.revisao_pos_banca?.arquivos_qtd ??
-                        grupoAtual.revisao_pos_banca?.arquivos_qtd ??
-                        0) > 0 && (
-                        <span className="rounded-full bg-white/25 px-1.5 py-0.5 font-mono text-[10px] font-black">
-                          {sessaoAtual?.revisao_pos_banca?.arquivos_qtd ??
-                            grupoAtual.revisao_pos_banca?.arquivos_qtd}
-                        </span>
-                      )}
+                      {(() => {
+                        const revTab = resolverRevisaoPosBancaMaisRecente(
+                          sessaoAtual?.revisao_pos_banca,
+                          grupoAtual.revisao_pos_banca,
+                        );
+                        const qtdTab = revTab?.arquivos_qtd ?? 0;
+                        return qtdTab > 0 ? (
+                          <span className="rounded-full bg-white/25 px-1.5 py-0.5 font-mono text-[10px] font-black">
+                            {qtdTab}
+                          </span>
+                        ) : null;
+                      })()}
                     </button>
                   </div>
 
@@ -7188,8 +7241,10 @@ export function App() {
 
                 {/* SUB-ABA 3: REAPRESENTAÇÃO & CONFRONTO DOS ARQUIVOS REVISADOS */}
                 {subAbaFicha === 'reapresentacao' && (() => {
-                  const revFicha =
-                    sessaoAtual?.revisao_pos_banca || grupoAtual.revisao_pos_banca;
+                  const revFicha = resolverRevisaoPosBancaMaisRecente(
+                    sessaoAtual?.revisao_pos_banca,
+                    grupoAtual.revisao_pos_banca,
+                  );
                   const shapeRevFicha = resolverShapeRevisaoPosBanca(
                     bancaJaRealizadaAtual,
                     statusFinalGrupoAtual,
@@ -7917,7 +7972,10 @@ export function App() {
             'Prof. Titular'
           }
           revisaoInicial={
-            sessaoAtual?.revisao_pos_banca || grupoAtual.revisao_pos_banca || null
+            resolverRevisaoPosBancaMaisRecente(
+              sessaoAtual?.revisao_pos_banca,
+              grupoAtual.revisao_pos_banca,
+            ) || null
           }
           statusTrabalhoAtual={statusFinalGrupoAtual as ResultadoFinalTipo}
           historicoPendencias={

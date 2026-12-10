@@ -9,6 +9,7 @@ import mimetypes
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import uuid
 from typing import Any
@@ -76,12 +77,14 @@ from .report_generator import (
 )
 from .tcc_auditor import (
     _pasta_possui_arquivos_reais,
+    aceitar_todos_revisados_recebidos_backend,
     agendar_nova_apresentacao_backend,
     analisar_revisados_para_reapresentacao_backend,
     atualizar_adiamento_data_futura_backend,
     avaliar_revisao_pos_banca_backend,
     banca_esta_concluida_no_backend,
     classificar_tipo_arquivo_entrega,
+    executar_migracao_revisados_aceitos_uma_vez,
     obter_meta_e_ordem_grupo,
     reabrir_banca_para_entregue_backend,
     recalcular_totais_avaliacao,
@@ -292,6 +295,12 @@ class EstadoRuntime:
 
 
 runtime = EstadoRuntime()
+
+if "pytest" not in sys.modules:
+    try:
+        executar_migracao_revisados_aceitos_uma_vez()
+    except Exception:
+        pass
 
 
 @app.get("/api/health")
@@ -965,6 +974,17 @@ def avaliar_revisao_pos_banca_endpoint(
         "revisao_pos_banca": banca_atualizada.revisao_pos_banca.model_dump(),
         "banca": banca_atualizada.model_dump(),
     }
+
+
+@app.post("/api/bancas/revisados/aceitar-todos-recebidos")
+def aceitar_todos_revisados_recebidos_endpoint(request: Request) -> dict[str, Any]:
+    _, email_titular = validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=True,
+    )
+    return aceitar_todos_revisados_recebidos_backend(
+        autor=email_titular or "Prof. William Devidé Komel"
+    )
 
 
 @app.post("/api/bancas/{grupo_id}/reapresentacao/agendar")

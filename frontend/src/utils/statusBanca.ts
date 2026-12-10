@@ -104,3 +104,36 @@ export function formatarDataCurtaBr(data?: string | null): string {
   if (m) return `${m[3]}/${m[2]}/${m[1]}`;
   return limpa;
 }
+
+function timestampRevisaoMs(rev?: RevisaoPosBanca | null): number {
+  if (!rev) return 0;
+  const t1 = rev.atualizado_em ? Date.parse(rev.atualizado_em) : 0;
+  const t2 = rev.avaliado_em ? Date.parse(rev.avaliado_em) : 0;
+  return Math.max(Number.isNaN(t1) ? 0 : t1, Number.isNaN(t2) ? 0 : t2);
+}
+
+/**
+ * Concilia o estado de revisão pós-banca entre Firestore (sessão) e Backend (avaliacoes.json),
+ * escolhendo sempre o registro mais recente (ou o que possuir arquivos/validação real).
+ */
+export function resolverRevisaoPosBancaMaisRecente(
+  revSessao?: RevisaoPosBanca | null,
+  revBackend?: RevisaoPosBanca | null,
+): RevisaoPosBanca | null {
+  if (!revSessao && !revBackend) return null;
+  if (!revSessao) return revBackend || null;
+  if (!revBackend) return revSessao || null;
+
+  const qtdSessao = Number(revSessao.arquivos_qtd || 0);
+  const qtdBackend = Number(revBackend.arquivos_qtd || 0);
+  if (qtdBackend > 0 && qtdSessao === 0) return revBackend;
+  if (qtdSessao > 0 && qtdBackend === 0) return revSessao;
+
+  const tsSessao = timestampRevisaoMs(revSessao);
+  const tsBackend = timestampRevisaoMs(revBackend);
+  if (tsBackend > tsSessao) return revBackend;
+  if (tsSessao > tsBackend) return revSessao;
+
+  if (revBackend.aceito && !revSessao.aceito) return revBackend;
+  return revSessao;
+}

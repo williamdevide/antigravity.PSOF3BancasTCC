@@ -47,6 +47,7 @@ import {
 } from '../services/bancaMultiAvaliador';
 import {
   formatarDataCurtaBr,
+  resolverRevisaoPosBancaMaisRecente,
   resolverShapeRevisaoPosBanca,
 } from '../utils/statusBanca';
 import type {
@@ -166,10 +167,28 @@ function resolverDadosBancaRealizada(
     sessao?.media_final_consolidada ??
     banca.media_nota_final_grupo;
 
-  const integrantes: NotaIndividualIntegrante[] =
+  const integrantesBrutos: NotaIndividualIntegrante[] =
     consolidada?.integrantes_medias && consolidada.integrantes_medias.length > 0
       ? consolidada.integrantes_medias
       : banca.integrantes_notas;
+
+  // Garante preservação da matrícula individual caso o snapshot consolidado do Firestore tenha matrícula vazia
+  const mapaMatPorNome = new Map(
+    (banca.integrantes_notas || []).map((ind) => [
+      (ind.nome || '').trim().toLowerCase(),
+      { matricula: ind.matricula, nomeCompleto: ind.nome_completo_planilha },
+    ]),
+  );
+  const integrantes: NotaIndividualIntegrante[] = integrantesBrutos.map((ind) => {
+    if (normalizarMatricula(ind.matricula)) return ind;
+    const ref = mapaMatPorNome.get((ind.nome || '').trim().toLowerCase());
+    if (!ref) return ind;
+    return {
+      ...ind,
+      matricula: ref.matricula || ind.matricula,
+      nome_completo_planilha: ind.nome_completo_planilha || ref.nomeCompleto,
+    };
+  });
 
   const rubricas: RubricaItemAvaliacao[] =
     consolidada?.rubricas_medias && consolidada.rubricas_medias.length > 0
@@ -208,7 +227,10 @@ function resolverDadosBancaRealizada(
     (p) => Boolean(p.parecer && p.parecer.trim().length > 0),
   );
 
-  const revisaoPosBanca = sessao?.revisao_pos_banca || banca.revisao_pos_banca || null;
+  const revisaoPosBanca = resolverRevisaoPosBancaMaisRecente(
+    sessao?.revisao_pos_banca,
+    banca.revisao_pos_banca,
+  );
   const adiamentoAtivo = obterAdiamentoDataFuturaAtivo(banca, sessao);
   const historicoPendencias: RegistroHistoricoPendencia[] =
     sessao?.historico_pendencias && sessao.historico_pendencias.length > 0
@@ -1795,67 +1817,55 @@ export function StudentLandingPage({
                 </div>
               </div>
 
-              {/* Placar Estritamente Individual (para Aluno) ou Média do Grupo (para Docente) */}
-              {(() => {
-                const meuIndExp =
-                  !isDocenteLogado && isAlunoComTermos
-                    ? obterIntegrantePorMatricula(infoExpandida.integrantes, matriculaAluno)
-                    : null;
-                const p1Exib = meuIndExp ? meuIndExp.p1_nota : infoExpandida.p1;
-                const p2Exib = meuIndExp ? meuIndExp.p2_nota : infoExpandida.p2;
-                const p3Exib = meuIndExp ? meuIndExp.p3_nota : infoExpandida.p3;
-                const p4Exib = meuIndExp ? meuIndExp.p4_nota : infoExpandida.p4;
-                const finalExib = meuIndExp ? meuIndExp.nota_final : infoExpandida.mediaFinal;
-
-                return (
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                        Pilar 1 • Doc (30 pts)
-                      </span>
-                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                        {p1Exib.toFixed(2)}
-                        <span className="text-[11px] font-normal text-slate-400"> / 30</span>
-                      </p>
-                    </div>
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                        Pilar 2 • Sist (40 pts)
-                      </span>
-                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                        {p2Exib.toFixed(2)}
-                        <span className="text-[11px] font-normal text-slate-400"> / 40</span>
-                      </p>
-                    </div>
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                        Pilar 3 • Banca (15 pts)
-                      </span>
-                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                        {p3Exib.toFixed(2)}
-                        <span className="text-[11px] font-normal text-slate-400"> / 15</span>
-                      </p>
-                    </div>
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                        Pilar 4 • Sprints (15 pts)
-                      </span>
-                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                        {p4Exib.toFixed(2)}
-                        <span className="text-[11px] font-normal text-slate-400"> / 15</span>
-                      </p>
-                    </div>
-                    <div className="col-span-2 rounded-2xl border border-red-200 bg-red-50/80 p-3.5 text-center sm:col-span-1">
-                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-red-700">
-                        {meuIndExp ? 'Sua Nota Final' : 'Média do Grupo'}
-                      </span>
-                      <p className="mt-1 font-mono text-xl font-black text-red-600">
-                        {finalExib.toFixed(2)} pts
-                      </p>
-                    </div>
+              {/* Placar da Média do Grupo (Exibido somente para Docentes; Aluno vê diretamente sua tabela individual) */}
+              {isDocenteLogado && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                    <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                      Pilar 1 • Doc (30 pts)
+                    </span>
+                    <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                      {infoExpandida.p1.toFixed(2)}
+                      <span className="text-[11px] font-normal text-slate-400"> / 30</span>
+                    </p>
                   </div>
-                );
-              })()}
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                    <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                      Pilar 2 • Sist (40 pts)
+                    </span>
+                    <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                      {infoExpandida.p2.toFixed(2)}
+                      <span className="text-[11px] font-normal text-slate-400"> / 40</span>
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                    <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                      Pilar 3 • Banca (15 pts)
+                    </span>
+                    <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                      {infoExpandida.p3.toFixed(2)}
+                      <span className="text-[11px] font-normal text-slate-400"> / 15</span>
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                    <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                      Pilar 4 • Sprints (15 pts)
+                    </span>
+                    <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                      {infoExpandida.p4.toFixed(2)}
+                      <span className="text-[11px] font-normal text-slate-400"> / 15</span>
+                    </p>
+                  </div>
+                  <div className="col-span-2 rounded-2xl border border-red-200 bg-red-50/80 p-3.5 text-center sm:col-span-1">
+                    <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-red-700">
+                      Média do Grupo
+                    </span>
+                    <p className="mt-1 font-mono text-xl font-black text-red-600">
+                      {infoExpandida.mediaFinal.toFixed(2)} pts
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Tabela de Notas Individuais (Aluno vê somente a própria linha; Docente vê toda a equipe) */}
               <div>
