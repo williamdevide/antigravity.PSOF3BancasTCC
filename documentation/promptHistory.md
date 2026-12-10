@@ -1110,3 +1110,23 @@ atualize no github e na nossa vm, mude a versão para 1.1.0
 
 
 
+---
+
+## Sessão 48 — Modo de Simulação Temporário de Aluno (Validação LGPD Exclusiva do Professor Titular) (10/12/2026)
+
+### Prompt 48 (10/12/2026 - 11:20)
+```text
+/agente-orquestrador /grill-me /goal para efeito de teste preciso logar como se fosse um dos alunos (qualquer um) e validar se eles estão vendo somente o que foi permitido. crie um meio temporario para isso, mas que depois será desabilitado.
+```
+
+### Decisões Consolidadas (/grill-me) e Implementação:
+1. **Simulação Real *Zero-Trust* Exclusiva do Professor Titular:**
+   - Em `backend/app/main.py`, implementados `_simulacao_aluno_titular_habilitada()` (lendo `PERMITIR_SIMULACAO_ALUNO_TITULAR`, padrão `"true"` nesta fase temporária) e `_aplicar_simulacao_aluno_se_permitida()`, aplicados em `GET /api/bancas` e `GET /api/bancas/{grupo_id}`.
+   - O cabeçalho HTTP `X-Simular-Aluno-Matricula` (`__ANONIMO__` ou número de matrícula) só é aceito quando o Bearer Token pertence a um **Professor Titular** (`titular`); para qualquer outro usuário (anônimo, aluno ou docente convidado) é completamente ignorado.
+2. **Barra Temporária no Portal dos Alunos (`/`):**
+   - Em `frontend/src/services/api.ts`, `getBancas` e `getBancaDetalhe` passam a enviar `X-Simular-Aluno-Matricula` quando a simulação está ativa.
+   - Em `frontend/src/App.tsx` e `frontend/src/components/StudentLandingPage.tsx`, adicionada a barra de controle **"Modo Teste Temporário (Titular)"** (controlada pela constante `HABILITAR_MODO_SIMULACAO_ALUNO = true`), mantendo em memória o catálogo completo de alunos do Titular para permitir alternar rapidamente entre **"Visitante Anônimo"** e **qualquer aluno por matrícula**, isolando também `mapaSessoesBanca` e exibindo o payload real sanitizado pelo backend.
+3. **Como Desabilitar Após os Testes:**
+   - Definir `PERMITIR_SIMULACAO_ALUNO_TITULAR=false` no `.env` do servidor (efeito imediato) e alterar `HABILITAR_MODO_SIMULACAO_ALUNO = false` em `StudentLandingPage.tsx`.
+4. **Validação:**
+   - Novo teste unitário `test_simulacao_aluno_temporaria_exclusiva_titular` e suíte completa (`21 passed` em `pytest`), `oxlint` (0 erros) e `vite build`.

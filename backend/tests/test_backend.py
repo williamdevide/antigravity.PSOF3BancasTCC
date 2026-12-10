@@ -1792,6 +1792,116 @@ def test_transparencia_iag_relatorios_e_gate_gemini(monkeypatch):
     assert chamado["qtd"] == 0
 
 
+def test_simulacao_aluno_temporaria_exclusiva_titular(monkeypatch):
+    """Garante que apenas o Professor Titular pode simular visão de aluno/__ANONIMO__ via header e que a flag desabilita."""
+    from backend.app import main as main_mod
+    from backend.app.firebase_service import EMAIL_PROFESSOR_TITULAR
+
+    g08_full = client.get("/api/bancas/I2DEV-B_Grupo08").json()
+    ind_leonardo = next(i for i in g08_full["integrantes_notas"] if "Leonardo" in i["nome"])
+    matricula_leonardo = ind_leonardo["matricula"]
+    assert matricula_leonardo
+
+    # 1. Titular simulando Visitante Anônimo (__ANONIMO__) -> tudo sanitizado
+    monkeypatch.setattr(
+        main_mod,
+        "resolver_identidade_requisicao",
+        lambda _auth: {
+            "tipo": "titular",
+            "email": EMAIL_PROFESSOR_TITULAR,
+            "uid": "uid-titular",
+            "matricula": "",
+            "termos_aceitos": False,
+        },
+    )
+    r_sim_anon = client.get(
+        "/api/bancas",
+        headers={
+            "Authorization": "Bearer tok-titular",
+            "X-Simular-Aluno-Matricula": "__ANONIMO__",
+        },
+    )
+    assert r_sim_anon.status_code == 200
+    for b in r_sim_anon.json()["bancas"]:
+        assert b["integrantes"] == []
+        assert b["integrantes_notas"] == []
+        assert b["media_nota_final_grupo"] == 0.0
+
+    # 2. Titular simulando um aluno específico por matrícula -> vê apenas o grupo do aluno e mascara colegas
+    r_sim_aluno = client.get(
+        "/api/bancas",
+        headers={
+            "Authorization": "Bearer tok-titular",
+            "X-Simular-Aluno-Matricula": matricula_leonardo,
+        },
+    )
+    assert r_sim_aluno.status_code == 200
+    mapa_sim = {b["id"]: b for b in r_sim_aluno.json()["bancas"]}
+    g08 = mapa_sim["I2DEV-B_Grupo08"]
+    assert g08["p1_total"] > 0.0
+    assert len(g08["integrantes_notas"]) >= 2
+    for ind in g08["integrantes_notas"]:
+        if "Leonardo" in ind["nome"]:
+            assert ind["matricula"] == matricula_leonardo
+            assert ind["nome_completo_planilha"] != ""
+        else:
+            assert ind["matricula"] == ""
+            assert ind["nome_completo_planilha"] == ""
+
+    g05 = mapa_sim["I2DEV-A_Grupo05"]
+    assert g05["integrantes"] == []
+    assert g05["integrantes_notas"] == []
+    assert g05["media_nota_final_grupo"] == 0.0
+
+    # Detalhe de grupo fora do vínculo do aluno simulado também permanece sanitizado
+    r_det_outro = client.get(
+        "/api/bancas/I2DEV-A_Grupo05",
+        headers={
+            "Authorization": "Bearer tok-titular",
+            "X-Simular-Aluno-Matricula": matricula_leonardo,
+        },
+    )
+    assert r_det_outro.status_code == 200
+    assert r_det_outro.json()["integrantes_notas"] == []
+
+    # 3. Feature flag desabilitada (PERMITIR_SIMULACAO_ALUNO_TITULAR=false) -> ignora o header
+    monkeypatch.setenv("PERMITIR_SIMULACAO_ALUNO_TITULAR", "false")
+    r_flag_off = client.get(
+        "/api/bancas",
+        headers={
+            "Authorization": "Bearer tok-titular",
+            "X-Simular-Aluno-Matricula": "__ANONIMO__",
+        },
+    )
+    assert r_flag_off.status_code == 200
+    mapa_flag_off = {b["id"]: b for b in r_flag_off.json()["bancas"]}
+    assert all(ind["matricula"] != "" for ind in mapa_flag_off["I2DEV-B_Grupo08"]["integrantes_notas"])
+
+    # 4. Usuário anônimo ou docente convidado com header forjado -> header completamente ignorado
+    monkeypatch.delenv("PERMITIR_SIMULACAO_ALUNO_TITULAR", raising=False)
+    monkeypatch.setattr(
+        main_mod,
+        "resolver_identidade_requisicao",
+        lambda _auth: {
+            "tipo": "anonimo",
+            "email": "",
+            "uid": "",
+            "matricula": "",
+            "termos_aceitos": False,
+        },
+    )
+    r_forjado = client.get(
+        "/api/bancas",
+        headers={"X-Simular-Aluno-Matricula": matricula_leonardo},
+    )
+    assert r_forjado.status_code == 200
+    for b in r_forjado.json()["bancas"]:
+        assert b["integrantes"] == []
+        assert b["integrantes_notas"] == []
+        assert b["media_nota_final_grupo"] == 0.0
+
+
+
 
 
 

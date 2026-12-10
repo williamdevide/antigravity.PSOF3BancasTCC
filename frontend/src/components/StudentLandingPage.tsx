@@ -55,6 +55,18 @@ import type {
   SessaoBancaAoVivo,
 } from '../types';
 
+// Feature flag temporária para testes do Professor Titular — altere para false para ocultar a barra
+const HABILITAR_MODO_SIMULACAO_ALUNO = true;
+
+export interface AlunoSimulacaoOpcao {
+  matricula: string;
+  nome: string;
+  grupoId: string;
+  grupo: string;
+  turma: string;
+  projeto: string;
+}
+
 interface StudentLandingPageProps {
   bancas: AvaliacaoGrupo[];
   mapaSessoesBanca: Record<string, SessaoBancaAoVivo>;
@@ -65,6 +77,11 @@ interface StudentLandingPageProps {
   onAlunoTermosAtualizado: (registro: RegistroTermosAluno | null) => void;
   onRecarregarBancas: () => Promise<void> | void;
   onIrParaProfessor: () => void;
+  isProfessorTitular?: boolean;
+  catalogoAlunosSimulacao?: AlunoSimulacaoOpcao[];
+  simulacaoAlunoValor?: string | null;
+  carregandoSimulacao?: boolean;
+  onAlterarSimulacaoAluno?: (valor: string | null) => Promise<void> | void;
 }
 
 interface ItemMsepAluno {
@@ -327,6 +344,11 @@ export function StudentLandingPage({
   onAlunoTermosAtualizado,
   onRecarregarBancas,
   onIrParaProfessor,
+  isProfessorTitular = false,
+  catalogoAlunosSimulacao = [],
+  simulacaoAlunoValor = null,
+  carregandoSimulacao = false,
+  onAlterarSimulacaoAluno,
 }: StudentLandingPageProps) {
   const [turmaSelecionada, setTurmaSelecionada] = useState<'Todas' | 'I2DEV-A' | 'I2DEV-B'>('Todas');
   const [situacaoFiltro, setSituacaoFiltro] = useState<'todas' | 'realizadas' | 'proximas' | 'pendencias'>('todas');
@@ -344,14 +366,36 @@ export function StudentLandingPage({
     apenasLeitura: boolean;
   }>({ aberto: false, apenasLeitura: false });
 
+  const simulandoAnonimo = Boolean(isProfessorTitular && simulacaoAlunoValor === '__ANONIMO__');
+  const usuarioEfetivoPortal = simulandoAnonimo ? null : usuarioAtual;
   const isDocenteLogado = usuarioAutenticado;
   const matriculaAluno = normalizarMatricula(alunoTermos?.matricula);
   const isAlunoComTermos = Boolean(
-    usuarioAtual && alunoTermos?.termos_aceitos && matriculaAluno,
+    usuarioEfetivoPortal && alunoTermos?.termos_aceitos && matriculaAluno,
   );
   const usuarioPrecisaCompletarTermos = Boolean(
-    usuarioAtual && !isDocenteLogado && !isAlunoComTermos,
+    usuarioEfetivoPortal && !isDocenteLogado && !isAlunoComTermos,
   );
+
+  const alunosSimulacaoPorTurma = useMemo(() => {
+    const turmasMap = new Map<string, AlunoSimulacaoOpcao[]>();
+    catalogoAlunosSimulacao.forEach((item) => {
+      const lista = turmasMap.get(item.turma) || [];
+      lista.push(item);
+      turmasMap.set(item.turma, lista);
+    });
+    return Array.from(turmasMap.entries());
+  }, [catalogoAlunosSimulacao]);
+
+  const alunoSimuladoAtual = useMemo(() => {
+    if (!simulacaoAlunoValor || simulacaoAlunoValor === '__ANONIMO__') return null;
+    const matNorm = normalizarMatricula(simulacaoAlunoValor);
+    return (
+      catalogoAlunosSimulacao.find(
+        (a) => normalizarMatricula(a.matricula) === matNorm,
+      ) || null
+    );
+  }, [simulacaoAlunoValor, catalogoAlunosSimulacao]);
 
   // Fechar modais com tecla Escape (prioridade para o modal mais acima)
   useEffect(() => {
@@ -553,9 +597,21 @@ export function StudentLandingPage({
     setBancaExpandidaId(null);
     setMsepModalState(null);
     setArquivosModalBancaId(null);
+    if (isProfessorTitular && simulacaoAlunoValor && onAlterarSimulacaoAluno) {
+      await onAlterarSimulacaoAluno(null);
+      return;
+    }
     await signOut(auth);
     onAlunoTermosAtualizado(null);
     await onRecarregarBancas();
+  };
+
+  const handleSelecionarSimulacao = (valor: string) => {
+    if (!onAlterarSimulacaoAluno) return;
+    setBancaExpandidaId(null);
+    setMsepModalState(null);
+    setArquivosModalBancaId(null);
+    void onAlterarSimulacaoAluno(valor ? valor : null);
   };
 
   return (
@@ -664,6 +720,75 @@ export function StudentLandingPage({
           </div>
         </div>
       </header>
+
+      {/* Barra temporária de teste LGPD exclusiva do Professor Titular */}
+      {HABILITAR_MODO_SIMULACAO_ALUNO && isProfessorTitular && onAlterarSimulacaoAluno && (
+        <div className="border-b border-amber-500/40 bg-amber-950/95 text-amber-50">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-amber-200">
+                <Users className="h-3.5 w-3.5 text-amber-300" />
+                Modo Teste Temporário (Titular)
+              </span>
+              {simulacaoAlunoValor ? (
+                <span className="font-semibold text-amber-100">
+                  Visualizando exatamente como:{' '}
+                  <strong className="text-white">
+                    {simulacaoAlunoValor === '__ANONIMO__'
+                      ? 'Visitante Anônimo (sem login)'
+                      : alunoSimuladoAtual
+                      ? `${alunoSimuladoAtual.nome} • RA ${alunoSimuladoAtual.matricula} (${alunoSimuladoAtual.turma} • ${alunoSimuladoAtual.grupo})`
+                      : `RA ${normalizarMatricula(simulacaoAlunoValor)}`}
+                  </strong>
+                </span>
+              ) : (
+                <span className="text-amber-200/90">
+                  Simule a visão LGPD real de qualquer aluno ou visitante anônimo para validar permissões.
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="select-simular-aluno" className="sr-only">
+                Selecionar visão de simulação
+              </label>
+              <select
+                id="select-simular-aluno"
+                value={simulacaoAlunoValor || ''}
+                disabled={carregandoSimulacao}
+                onChange={(e) => handleSelecionarSimulacao(e.target.value)}
+                className="max-w-[340px] cursor-pointer rounded-lg border border-amber-400/40 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white outline-none transition focus:border-amber-300 disabled:opacity-60"
+              >
+                <option value="">Visão Real: Professor Titular (acesso completo)</option>
+                <option value="__ANONIMO__">
+                  Visitante Anônimo (sem login — apenas cronograma)
+                </option>
+                {alunosSimulacaoPorTurma.map(([turmaNome, alunosLista]) => (
+                  <optgroup key={turmaNome} label={`Turma ${turmaNome}`}>
+                    {alunosLista.map((a) => (
+                      <option key={`${turmaNome}-${a.matricula}`} value={a.matricula}>
+                        {a.nome} — RA {a.matricula} ({a.grupo} • {a.projeto})
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+
+              {simulacaoAlunoValor && (
+                <button
+                  type="button"
+                  onClick={() => handleSelecionarSimulacao('')}
+                  disabled={carregandoSimulacao}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-300/50 bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 transition hover:bg-amber-400 disabled:opacity-60"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  {carregandoSimulacao ? 'Carregando...' : 'Sair da Simulação'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hero Institucional Escuro de Alto Impacto (Moderno Institucional SENAI) */}
       <section className="relative overflow-hidden border-b border-slate-800 bg-slate-950 text-white">

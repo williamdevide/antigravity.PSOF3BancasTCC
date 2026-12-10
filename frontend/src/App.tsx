@@ -56,7 +56,7 @@ import { ModalEntregaArquivos } from './components/ModalEntregaArquivos';
 import { ModalGestaoDocentes } from './components/ModalGestaoDocentes';
 import { ModalReauditoria } from './components/ModalReauditoria';
 import { PainelBancaConsolidada } from './components/PainelBancaConsolidada';
-import { StudentLandingPage } from './components/StudentLandingPage';
+import { StudentLandingPage, type AlunoSimulacaoOpcao } from './components/StudentLandingPage';
 import { TelaAguardandoAutorizacao } from './components/TelaAguardandoAutorizacao';
 import { APP_VERSION } from './config/version';
 import { api } from './services/api';
@@ -341,6 +341,11 @@ export function App() {
       };
     });
   }, [bancasBackend, mapaAvaliacoesTccFirestore, rotaAtual, alunoTermos?.matricula]);
+
+  // Estados temporários para simulação LGPD de aluno pelo Professor Titular no Portal dos Alunos
+  const [simulacaoAlunoValor, setSimulacaoAlunoValor] = useState<string | null>(null);
+  const [bancasSimuladas, setBancasSimuladas] = useState<AvaliacaoGrupo[] | null>(null);
+  const [carregandoSimulacao, setCarregandoSimulacao] = useState<boolean>(false);
 
   const [grupoSelecionadoId, setGrupoSelecionadoId] = useState<string>('I2DEV-B_Grupo08');
   const [turmaFiltro, setTurmaFiltro] = useState<'Todas' | 'I2DEV-A' | 'I2DEV-B'>('Todas');
@@ -671,6 +676,68 @@ export function App() {
   const isDocenteAutorizadoAtual =
     statusAcessoDocente === 'titular' || statusAcessoDocente === 'autorizado';
   isDocenteAutorizadoRef.current = isDocenteAutorizadoAtual;
+
+  // Catálogo memorizado dos alunos a partir da carga completa do Titular (mantido completo durante simulação)
+  const catalogoAlunosSimulacao = useMemo<AlunoSimulacaoOpcao[]>(() => {
+    if (!isProfessorTitular) return [];
+    const vistos = new Set<string>();
+    const lista: AlunoSimulacaoOpcao[] = [];
+    bancas.forEach((b) => {
+      (b.integrantes_notas || []).forEach((ind) => {
+        const mat = normalizarMatricula(ind.matricula);
+        if (!mat || vistos.has(mat)) return;
+        vistos.add(mat);
+        lista.push({
+          matricula: mat,
+          nome: ind.nome || ind.nome_completo_planilha || `RA ${mat}`,
+          grupoId: b.id,
+          grupo: b.grupo,
+          turma: b.turma,
+          projeto: b.projeto,
+        });
+      });
+    });
+    return lista.sort((a, b) => {
+      const cT = a.turma.localeCompare(b.turma);
+      if (cT !== 0) return cT;
+      const cG = a.grupo.localeCompare(b.grupo);
+      if (cG !== 0) return cG;
+      return a.nome.localeCompare(b.nome);
+    });
+  }, [isProfessorTitular, bancas]);
+
+  useEffect(() => {
+    if (!isProfessorTitular && (simulacaoAlunoValor !== null || bancasSimuladas !== null)) {
+      setSimulacaoAlunoValor(null);
+      setBancasSimuladas(null);
+    }
+  }, [isProfessorTitular, simulacaoAlunoValor, bancasSimuladas]);
+
+  const handleAlterarSimulacaoAluno = async (valor: string | null) => {
+    if (!isProfessorTitular || !valor) {
+      setSimulacaoAlunoValor(null);
+      setBancasSimuladas(null);
+      return;
+    }
+    setCarregandoSimulacao(true);
+    setSimulacaoAlunoValor(valor);
+    try {
+      const res = await api.getBancas(undefined, valor);
+      setBancasSimuladas(res.bancas || []);
+    } catch (err) {
+      setAviso({
+        tipo: 'erro',
+        texto:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao simular visão do aluno selecionado.',
+      });
+      setSimulacaoAlunoValor(null);
+      setBancasSimuladas(null);
+    } finally {
+      setCarregandoSimulacao(false);
+    }
+  };
   const docentesPendentes = useMemo(
     () => listaDocentesAutorizados.filter((d) => d.status === 'pendente'),
     [listaDocentesAutorizados],
@@ -2496,17 +2563,57 @@ export function App() {
 
   // Rota pública raiz (/): Landing Page dos Alunos sem obrigatoriedade de login
   if (rotaAtual === 'alunos') {
+    const simulacaoAtiva = Boolean(isProfessorTitular && simulacaoAlunoValor);
+    let bancasParaPortal = bancas;
+    let mapaSessoesParaPortal = mapaSessoesBanca;
+    let usuarioAutenticadoParaPortal = Boolean(usuarioAuth && isDocenteAutorizadoAtual);
+    let alunoTermosParaPortal = alunoTermos;
+
+    if (simulacaoAtiva && simulacaoAlunoValor) {
+      bancasParaPortal = bancasSimuladas ?? [];
+      usuarioAutenticadoParaPortal = false;
+      if (simulacaoAlunoValor === '__ANONIMO__') {
+        mapaSessoesParaPortal = {};
+        alunoTermosParaPortal = null;
+      } else {
+        const matNorm = normalizarMatricula(simulacaoAlunoValor);
+        const alunoAlvo = catalogoAlunosSimulacao.find(
+          (a) => normalizarMatricula(a.matricula) === matNorm,
+        );
+        mapaSessoesParaPortal =
+          alunoAlvo && mapaSessoesBanca[alunoAlvo.grupoId]
+            ? { [alunoAlvo.grupoId]: mapaSessoesBanca[alunoAlvo.grupoId] }
+            : {};
+        alunoTermosParaPortal = {
+          uid: 'simulacao-titular',
+          email: 'simulacao@aluno.senai.br',
+          nome: alunoAlvo?.nome || 'Aluno Simulado',
+          matricula: matNorm,
+          termos_aceitos: true,
+          versao_termos: '1.0',
+          aceito_em: '2026-01-01T00:00:00.000Z',
+          atualizado_em: '2026-01-01T00:00:00.000Z',
+          provedor: 'simulacao',
+        };
+      }
+    }
+
     return (
       <StudentLandingPage
-        bancas={bancas}
-        mapaSessoesBanca={mapaSessoesBanca}
+        bancas={bancasParaPortal}
+        mapaSessoesBanca={mapaSessoesParaPortal}
         carregando={carregando}
-        usuarioAutenticado={Boolean(usuarioAuth && isDocenteAutorizadoAtual)}
+        usuarioAutenticado={usuarioAutenticadoParaPortal}
         usuarioAtual={usuarioAuth}
-        alunoTermos={alunoTermos}
+        alunoTermos={alunoTermosParaPortal}
         onAlunoTermosAtualizado={setAlunoTermos}
         onRecarregarBancas={recarregarBancas}
         onIrParaProfessor={() => navegarPara('professor')}
+        isProfessorTitular={isProfessorTitular}
+        catalogoAlunosSimulacao={catalogoAlunosSimulacao}
+        simulacaoAlunoValor={simulacaoAlunoValor}
+        carregandoSimulacao={carregandoSimulacao}
+        onAlterarSimulacaoAluno={handleAlterarSimulacaoAluno}
       />
     );
   }

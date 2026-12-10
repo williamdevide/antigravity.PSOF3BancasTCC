@@ -58,7 +58,7 @@ export const api = {
   getRegraPdfUrl: (nomeArquivo: string) =>
     `${API_BASE}/api/regras/pdf/${encodeURIComponent(nomeArquivo)}`,
 
-  getBancas: (turma?: string) =>
+  getBancas: (turma?: string, simularAlunoMatricula?: string | null) =>
     request<{
       total: number;
       entregues: number;
@@ -66,10 +66,20 @@ export const api = {
       auditados: number;
       sincronizados_firebase: number;
       bancas: AvaliacaoGrupo[];
-    }>(`/api/bancas${turma && turma !== 'Todas' ? `?turma=${encodeURIComponent(turma)}` : ''}`),
+    }>(
+      `/api/bancas${turma && turma !== 'Todas' ? `?turma=${encodeURIComponent(turma)}` : ''}`,
+      simularAlunoMatricula
+        ? { headers: { 'X-Simular-Aluno-Matricula': simularAlunoMatricula } }
+        : undefined,
+    ),
 
-  getBancaDetalhe: (grupoId: string) =>
-    request<AvaliacaoGrupo>(`/api/bancas/${encodeURIComponent(grupoId)}`),
+  getBancaDetalhe: (grupoId: string, simularAlunoMatricula?: string | null) =>
+    request<AvaliacaoGrupo>(
+      `/api/bancas/${encodeURIComponent(grupoId)}`,
+      simularAlunoMatricula
+        ? { headers: { 'X-Simular-Aluno-Matricula': simularAlunoMatricula } }
+        : undefined,
+    ),
 
   auditarBancas: (payload: {
     grupo_ids?: string[] | null;

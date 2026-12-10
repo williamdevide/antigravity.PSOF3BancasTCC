@@ -409,6 +409,41 @@ def _sanitizar_banca_publica(b: AvaliacaoGrupoModel) -> AvaliacaoGrupoModel:
     )
 
 
+def _simulacao_aluno_titular_habilitada() -> bool:
+    """Feature flag temporária de testes (defina PERMITIR_SIMULACAO_ALUNO_TITULAR=false no .env para desabilitar)."""
+    valor = os.getenv("PERMITIR_SIMULACAO_ALUNO_TITULAR", "true").strip().lower()
+    return valor not in ("0", "false", "no", "off")
+
+
+def _aplicar_simulacao_aluno_se_permitida(
+    request: Request,
+    identidade: dict[str, Any],
+) -> dict[str, Any]:
+    """Permite exclusivamente ao Professor Titular simular a visão de um aluno ou visitante anônimo."""
+    simular_hdr = (request.headers.get("X-Simular-Aluno-Matricula") or "").strip()
+    if not simular_hdr or not _simulacao_aluno_titular_habilitada():
+        return identidade
+    if identidade.get("tipo") not in ("titular", "docente_teste"):
+        return identidade
+
+    if simular_hdr.upper() == "__ANONIMO__":
+        return {
+            "tipo": "anonimo",
+            "email": "",
+            "uid": "",
+            "matricula": "",
+            "termos_aceitos": False,
+        }
+
+    return {
+        "tipo": "aluno",
+        "email": str(identidade.get("email") or ""),
+        "uid": str(identidade.get("uid") or ""),
+        "matricula": normalizar_matricula(simular_hdr),
+        "termos_aceitos": True,
+    }
+
+
 def _sanitizar_banca_por_identidade(
     b: AvaliacaoGrupoModel,
     identidade: dict[str, Any],
@@ -436,6 +471,7 @@ def _sanitizar_banca_por_identidade(
 @app.get("/api/bancas")
 def listar_bancas(request: Request, turma: str | None = Query(default=None)) -> dict[str, Any]:
     identidade = resolver_identidade_requisicao(request.headers.get("Authorization"))
+    identidade = _aplicar_simulacao_aluno_se_permitida(request, identidade)
     bancas = sincronizar_e_obter_todas_bancas(executar_auditoria_nos_entregues=False)
     if turma and turma in ("I2DEV-A", "I2DEV-B"):
         bancas = [b for b in bancas if b.turma == turma]
@@ -458,6 +494,7 @@ def listar_bancas(request: Request, turma: str | None = Query(default=None)) -> 
 @app.get("/api/bancas/{grupo_id}", response_model=AvaliacaoGrupoModel)
 def obter_banca_detalhe(grupo_id: str, request: Request) -> AvaliacaoGrupoModel:
     identidade = resolver_identidade_requisicao(request.headers.get("Authorization"))
+    identidade = _aplicar_simulacao_aluno_se_permitida(request, identidade)
     bancas = sincronizar_e_obter_todas_bancas(executar_auditoria_nos_entregues=False)
     for b in bancas:
         if b.id == grupo_id:
