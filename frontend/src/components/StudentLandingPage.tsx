@@ -45,6 +45,10 @@ import {
   obterNomesAvaliadoresBanca,
   recalcularConsolidadaExistente,
 } from '../services/bancaMultiAvaliador';
+import {
+  formatarDataCurtaBr,
+  resolverShapeRevisaoPosBanca,
+} from '../utils/statusBanca';
 import type {
   AvaliacaoGrupo,
   NivelMSEP,
@@ -210,6 +214,11 @@ function resolverDadosBancaRealizada(
     sessao?.historico_pendencias && sessao.historico_pendencias.length > 0
       ? sessao.historico_pendencias
       : banca.historico_pendencias || [];
+  const historicoBancas =
+    sessao?.historico_bancas && sessao.historico_bancas.length > 0
+      ? sessao.historico_bancas
+      : banca.historico_bancas || [];
+  const rodadaBanca = Number(sessao?.rodada_banca || 1);
   const nomesAvaliadores = obterNomesAvaliadoresBanca(sessao, consolidada, banca);
 
   return {
@@ -231,6 +240,8 @@ function resolverDadosBancaRealizada(
     consideracoesProfessores,
     revisaoPosBanca,
     historicoPendencias,
+    historicoBancas,
+    rodadaBanca,
     nomesAvaliadores,
   };
 }
@@ -1212,8 +1223,6 @@ export function StudentLandingPage({
                     ? 'border-orange-200 hover:border-orange-400'
                     : 'border-red-200 hover:border-red-400';
 
-                  const percentualNota = Math.min(100, Math.max(0, info.mediaFinal));
-
                   return (
                     <article
                       key={banca.id}
@@ -1400,53 +1409,120 @@ export function StudentLandingPage({
                                 </p>
                               </div>
                             )
-                          ) : notaLiberada ? (
-                            <div className="flex h-full flex-col justify-center rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
-                                  Nota do Grupo Liberada
-                                </span>
-                                <span className="font-mono text-2xl font-black tracking-tight text-emerald-700">
-                                  {info.mediaFinal.toFixed(2)}
-                                  <span className="ml-0.5 text-xs font-bold text-emerald-600/80">
-                                    pts
+                          ) : notaLiberada ? (() => {
+                            const meuIndCard =
+                              !isDocenteLogado && isAlunoComTermos
+                                ? obterIntegrantePorMatricula(info.integrantes, matriculaAluno)
+                                : null;
+                            const notaCardExibida = meuIndCard
+                              ? meuIndCard.nota_final
+                              : info.mediaFinal;
+                            const pctCardExibida = Math.max(0, Math.min(100, notaCardExibida));
+                            const shapeRevCard = resolverShapeRevisaoPosBanca(
+                              info.realizada,
+                              info.statusLiberacao,
+                              info.revisaoPosBanca,
+                            );
+                            return (
+                              <div className="flex h-full flex-col justify-center rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                                    {meuIndCard ? 'Sua Nota Liberada' : 'Nota do Grupo Liberada'}
                                   </span>
-                                </span>
+                                  <span className="font-mono text-2xl font-black tracking-tight text-emerald-700">
+                                    {notaCardExibida.toFixed(2)}
+                                    <span className="ml-0.5 text-xs font-bold text-emerald-600/80">
+                                      pts
+                                    </span>
+                                  </span>
+                                </div>
+                                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-200/70">
+                                  <div
+                                    className="h-full rounded-full bg-emerald-600 transition-all duration-700"
+                                    style={{ width: `${pctCardExibida}%` }}
+                                  />
+                                </div>
+                                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] font-semibold text-emerald-800/80">
+                                  <span>{meuIndCard ? 'Nota individual (0–100)' : 'Escala de 0 a 100 pts'}</span>
+                                  <span>{info.nomesAvaliadores.length || 2} avaliador(es)</span>
+                                </div>
+                                {shapeRevCard.estado !== 'nenhum' && (
+                                  <span
+                                    className={`mt-2 inline-flex w-fit items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${shapeRevCard.badgeClass}`}
+                                  >
+                                    <span className={`h-1.5 w-1.5 rounded-full ${shapeRevCard.dotClass}`} />
+                                    {shapeRevCard.rotulo}
+                                  </span>
+                                )}
                               </div>
-                              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-200/70">
-                                <div
-                                  className="h-full rounded-full bg-emerald-600 transition-all duration-700"
-                                  style={{ width: `${percentualNota}%` }}
-                                />
+                            );
+                          })() : notaRetida ? (() => {
+                            const shapeRevCard = resolverShapeRevisaoPosBanca(
+                              info.realizada,
+                              info.statusLiberacao,
+                              info.revisaoPosBanca,
+                            );
+                            return (
+                              <div className="flex h-full flex-col justify-center rounded-xl border border-orange-200 bg-orange-50/80 p-3.5">
+                                <div className="flex items-center gap-2 text-xs font-extrabold text-orange-900">
+                                  <Lock className="h-4 w-4 shrink-0 text-orange-600" />
+                                  <span>Nota Retida por Pendências</span>
+                                </div>
+                                {shapeRevCard.estado !== 'nenhum' && (
+                                  <span
+                                    className={`mt-1.5 inline-flex w-fit items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${shapeRevCard.badgeClass}`}
+                                  >
+                                    <span className={`h-1.5 w-1.5 rounded-full ${shapeRevCard.dotClass}`} />
+                                    {shapeRevCard.rotulo}
+                                  </span>
+                                )}
+                                <p className="mt-1.5 text-[11px] leading-snug text-orange-800/90">
+                                  {info.revisaoPosBanca?.observacao_professor
+                                    ? info.revisaoPosBanca.observacao_professor
+                                    : 'Expanda os detalhes para consultar as pendências e suas parciais.'}
+                                </p>
                               </div>
-                              <div className="mt-1.5 flex items-center justify-between text-[10px] font-semibold text-emerald-800/80">
-                                <span>Escala de 0 a 100 pts</span>
-                                <span>{info.nomesAvaliadores.length || 2} avaliador(es)</span>
+                            );
+                          })() : novaApresentacao ? (() => {
+                            const shapeRevCard = resolverShapeRevisaoPosBanca(
+                              info.realizada,
+                              info.statusLiberacao,
+                              info.revisaoPosBanca,
+                            );
+                            const ag = info.revisaoPosBanca?.nova_apresentacao_agendada;
+                            return (
+                              <div className="flex h-full flex-col justify-center rounded-xl border border-red-200 bg-red-50/80 p-3.5">
+                                <div className="flex items-center gap-2 text-xs font-extrabold text-red-900">
+                                  <XCircle className="h-4 w-4 shrink-0 text-red-600" />
+                                  <span>
+                                    {ag ? 'Nova Banca Agendada' : 'Nova Apresentação Necessária'}
+                                  </span>
+                                </div>
+                                {ag && (
+                                  <p className="mt-1 font-mono text-[11px] font-bold text-red-800">
+                                    📅 {formatarDataCurtaBr(info.revisaoPosBanca?.nova_apresentacao_data)}
+                                    {info.revisaoPosBanca?.nova_apresentacao_horario
+                                      ? ` • ${info.revisaoPosBanca.nova_apresentacao_horario}`
+                                      : ''}
+                                    {info.revisaoPosBanca?.nova_apresentacao_sala
+                                      ? ` • Sala ${info.revisaoPosBanca.nova_apresentacao_sala}`
+                                      : ''}
+                                  </p>
+                                )}
+                                {shapeRevCard.estado !== 'nenhum' && (
+                                  <span
+                                    className={`mt-1.5 inline-flex w-fit items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${shapeRevCard.badgeClass}`}
+                                  >
+                                    <span className={`h-1.5 w-1.5 rounded-full ${shapeRevCard.dotClass}`} />
+                                    {shapeRevCard.rotulo}
+                                  </span>
+                                )}
+                                <p className="mt-1 text-[11px] leading-snug text-red-800/90">
+                                  Expanda o card para ver revisões, orientações e seus critérios.
+                                </p>
                               </div>
-                            </div>
-                          ) : notaRetida ? (
-                            <div className="flex h-full flex-col justify-center rounded-xl border border-orange-200 bg-orange-50/80 p-3.5">
-                              <div className="flex items-center gap-2 text-xs font-extrabold text-orange-900">
-                                <Lock className="h-4 w-4 shrink-0 text-orange-600" />
-                                <span>Nota Retida por Pendências</span>
-                              </div>
-                              <p className="mt-1 text-[11px] leading-snug text-orange-800/90">
-                                {info.revisaoPosBanca?.status === 'aguardando_validacao'
-                                  ? 'Arquivos revisados recebidos — aguardando validação docente.'
-                                  : 'Expanda os detalhes para consultar as pendências e parciais.'}
-                              </p>
-                            </div>
-                          ) : novaApresentacao ? (
-                            <div className="flex h-full flex-col justify-center rounded-xl border border-red-200 bg-red-50/80 p-3.5">
-                              <div className="flex items-center gap-2 text-xs font-extrabold text-red-900">
-                                <XCircle className="h-4 w-4 shrink-0 text-red-600" />
-                                <span>Nova Apresentação Agendada</span>
-                              </div>
-                              <p className="mt-1 text-[11px] leading-snug text-red-800/90">
-                                Expanda o card para ver as orientações e critérios da banca.
-                              </p>
-                            </div>
-                          ) : info.emAndamento ? (
+                            );
+                          })() : info.emAndamento ? (
                             <div className="flex h-full flex-col justify-center rounded-xl border border-red-300 bg-red-50/80 p-3.5">
                               <div className="flex items-center gap-2 text-xs font-extrabold text-red-800">
                                 <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" />
@@ -1719,59 +1795,73 @@ export function StudentLandingPage({
                 </div>
               </div>
 
-              {/* Placar de Média do Grupo + Parciais P1-P4 em pts */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                  <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                    Pilar 1 • Doc (30 pts)
-                  </span>
-                  <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                    {infoExpandida.p1.toFixed(2)}
-                    <span className="text-[11px] font-normal text-slate-400"> / 30</span>
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                  <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                    Pilar 2 • Sist (40 pts)
-                  </span>
-                  <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                    {infoExpandida.p2.toFixed(2)}
-                    <span className="text-[11px] font-normal text-slate-400"> / 40</span>
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                  <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                    Pilar 3 • Banca (15 pts)
-                  </span>
-                  <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                    {infoExpandida.p3.toFixed(2)}
-                    <span className="text-[11px] font-normal text-slate-400"> / 15</span>
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
-                  <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
-                    Pilar 4 • Sprints (15 pts)
-                  </span>
-                  <p className="mt-1 font-mono text-lg font-black text-slate-900">
-                    {infoExpandida.p4.toFixed(2)}
-                    <span className="text-[11px] font-normal text-slate-400"> / 15</span>
-                  </p>
-                </div>
-                <div className="col-span-2 rounded-2xl border border-red-200 bg-red-50/80 p-3.5 text-center sm:col-span-1">
-                  <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-red-700">
-                    Média do Grupo
-                  </span>
-                  <p className="mt-1 font-mono text-xl font-black text-red-600">
-                    {infoExpandida.mediaFinal.toFixed(2)} pts
-                  </p>
-                </div>
-              </div>
+              {/* Placar Estritamente Individual (para Aluno) ou Média do Grupo (para Docente) */}
+              {(() => {
+                const meuIndExp =
+                  !isDocenteLogado && isAlunoComTermos
+                    ? obterIntegrantePorMatricula(infoExpandida.integrantes, matriculaAluno)
+                    : null;
+                const p1Exib = meuIndExp ? meuIndExp.p1_nota : infoExpandida.p1;
+                const p2Exib = meuIndExp ? meuIndExp.p2_nota : infoExpandida.p2;
+                const p3Exib = meuIndExp ? meuIndExp.p3_nota : infoExpandida.p3;
+                const p4Exib = meuIndExp ? meuIndExp.p4_nota : infoExpandida.p4;
+                const finalExib = meuIndExp ? meuIndExp.nota_final : infoExpandida.mediaFinal;
 
-              {/* Tabela de Notas Individuais por Integrante + Botão Critérios MSEP */}
+                return (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                        Pilar 1 • Doc (30 pts)
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                        {p1Exib.toFixed(2)}
+                        <span className="text-[11px] font-normal text-slate-400"> / 30</span>
+                      </p>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                        Pilar 2 • Sist (40 pts)
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                        {p2Exib.toFixed(2)}
+                        <span className="text-[11px] font-normal text-slate-400"> / 40</span>
+                      </p>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                        Pilar 3 • Banca (15 pts)
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                        {p3Exib.toFixed(2)}
+                        <span className="text-[11px] font-normal text-slate-400"> / 15</span>
+                      </p>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-center">
+                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">
+                        Pilar 4 • Sprints (15 pts)
+                      </span>
+                      <p className="mt-1 font-mono text-lg font-black text-slate-900">
+                        {p4Exib.toFixed(2)}
+                        <span className="text-[11px] font-normal text-slate-400"> / 15</span>
+                      </p>
+                    </div>
+                    <div className="col-span-2 rounded-2xl border border-red-200 bg-red-50/80 p-3.5 text-center sm:col-span-1">
+                      <span className="block whitespace-nowrap text-[10px] font-bold uppercase text-red-700">
+                        {meuIndExp ? 'Sua Nota Final' : 'Média do Grupo'}
+                      </span>
+                      <p className="mt-1 font-mono text-xl font-black text-red-600">
+                        {finalExib.toFixed(2)} pts
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Tabela de Notas Individuais (Aluno vê somente a própria linha; Docente vê toda a equipe) */}
               <div>
                 <h3 className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-700">
                   <Award className="h-4 w-4 text-red-600" />
-                  Notas Individuais por Integrante
+                  {isDocenteLogado ? 'Notas Individuais por Integrante' : 'Seu Desempenho Individual'}
                 </h3>
                 <div className="mt-2.5 overflow-x-auto rounded-2xl border border-slate-200 shadow-2xs">
                   <table className="w-full text-left text-xs">
@@ -2012,61 +2102,127 @@ export function StudentLandingPage({
                 )}
               </div>
 
-              {/* Sinalização de Entrega de Arquivos Revisados (Pós-Banca) */}
-              {infoExpandida.revisaoPosBanca &&
-                (infoExpandida.revisaoPosBanca.arquivos_qtd > 0 ||
-                  infoExpandida.revisaoPosBanca.status !== 'sem_revisao') && (
-                  <div
-                    className={`rounded-2xl border p-4 text-xs ${
-                      infoExpandida.revisaoPosBanca.status === 'aceito'
-                        ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
-                        : infoExpandida.revisaoPosBanca.status === 'ajustes_pendentes'
-                        ? 'border-orange-300 bg-orange-50/80 text-orange-950'
-                        : 'border-amber-300 bg-amber-50/80 text-amber-950'
-                    }`}
-                  >
+              {/* Alerta de Nova Apresentação Agendada (Reapresentação Pós-Banca) */}
+              {infoExpandida.revisaoPosBanca?.nova_apresentacao_agendada && (
+                <div className="rounded-2xl border-2 border-red-300 bg-red-50/90 p-4 text-xs text-red-950">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[11px] font-extrabold uppercase tracking-wider text-red-900">
+                      <CalendarClock className="h-4 w-4 text-red-600" />
+                      <span>Nova Apresentação (Reapresentação) Agendada</span>
+                    </div>
+                    <span className="rounded-full bg-red-600 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                      {formatarDataCurtaBr(infoExpandida.revisaoPosBanca.nova_apresentacao_data)}
+                      {infoExpandida.revisaoPosBanca.nova_apresentacao_horario
+                        ? ` • ${infoExpandida.revisaoPosBanca.nova_apresentacao_horario}`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-3 text-[11px] font-semibold text-red-900">
+                    {infoExpandida.revisaoPosBanca.nova_apresentacao_sala && (
+                      <span>📍 Sala: {infoExpandida.revisaoPosBanca.nova_apresentacao_sala}</span>
+                    )}
+                    {infoExpandida.revisaoPosBanca.nova_apresentacao_agendada_por && (
+                      <span>👨‍🏫 Agendada por: {infoExpandida.revisaoPosBanca.nova_apresentacao_agendada_por}</span>
+                    )}
+                  </div>
+                  {infoExpandida.revisaoPosBanca.nova_apresentacao_motivo && (
+                    <p className="mt-2 whitespace-pre-line rounded-xl border border-red-200 bg-white/90 p-3 text-xs leading-relaxed text-slate-800">
+                      <strong>Orientações para a Nova Banca:</strong>{' '}
+                      {infoExpandida.revisaoPosBanca.nova_apresentacao_motivo}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Ciclo de Revisão Pós-Banca & Considerações sobre Arquivos Revisados */}
+              {(() => {
+                const shapeRevExp = resolverShapeRevisaoPosBanca(
+                  infoExpandida.realizada,
+                  infoExpandida.statusLiberacao,
+                  infoExpandida.revisaoPosBanca,
+                );
+                if (shapeRevExp.estado === 'nenhum') return null;
+                return (
+                  <div className={`rounded-2xl border p-4 text-xs ${shapeRevExp.badgeClass}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-[11px] font-extrabold uppercase tracking-wider">
-                        <FileCheck2
-                          className={`h-4 w-4 ${
-                            infoExpandida.revisaoPosBanca.status === 'aceito'
-                              ? 'text-emerald-600'
-                              : infoExpandida.revisaoPosBanca.status === 'ajustes_pendentes'
-                              ? 'text-orange-600'
-                              : 'text-amber-700'
-                          }`}
-                        />
-                        <span>
-                          {infoExpandida.revisaoPosBanca.status === 'aceito'
-                            ? 'Revisão Pós-Banca Aceita pelo Professor'
-                            : infoExpandida.revisaoPosBanca.status === 'ajustes_pendentes'
-                            ? 'Revisão Pós-Banca: Novos Ajustes Solicitados'
-                            : `${infoExpandida.revisaoPosBanca.arquivos_qtd} arquivo(s) revisado(s) recebido(s) — Aguardando validação do professor`}
-                        </span>
+                        <FileCheck2 className="h-4 w-4" />
+                        <span>Ciclo de Revisão Pós-Banca: {shapeRevExp.rotulo}</span>
                       </div>
                       <span className="rounded-full border border-black/10 bg-white/85 px-2.5 py-0.5 font-mono text-[10px] font-bold text-slate-800">
-                        {infoExpandida.revisaoPosBanca.arquivos_qtd} arquivo(s) em revisão
+                        {infoExpandida.revisaoPosBanca?.arquivos_qtd || 0} arquivo(s) revisado(s)
                       </span>
                     </div>
 
-                    {infoExpandida.revisaoPosBanca.observacao_professor && (
-                      <p className="mt-2.5 whitespace-pre-line rounded-xl border border-black/5 bg-white/85 p-3 text-xs leading-relaxed text-slate-800">
-                        <strong>Consideração do Professor Titular:</strong>{' '}
+                    {infoExpandida.revisaoPosBanca?.arquivos_nomes &&
+                      infoExpandida.revisaoPosBanca.arquivos_nomes.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {infoExpandida.revisaoPosBanca.arquivos_nomes.map((nomeArq) => (
+                            <span
+                              key={nomeArq}
+                              className="rounded-md border border-black/10 bg-white/80 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-800"
+                            >
+                              {nomeArq}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                    {infoExpandida.revisaoPosBanca?.observacao_professor ? (
+                      <p className="mt-2.5 whitespace-pre-line rounded-xl border border-black/5 bg-white/90 p-3 text-xs leading-relaxed text-slate-800">
+                        <strong>Considerações do Professor sobre os Arquivos Revisados:</strong>{' '}
                         {infoExpandida.revisaoPosBanca.observacao_professor}
+                      </p>
+                    ) : (
+                      <p className="mt-2 text-[11px] opacity-85">
+                        {shapeRevExp.estado === 'aguardando_revisados'
+                          ? 'Envie os arquivos corrigidos ao professor responsável para validação das pendências.'
+                          : 'Arquivos recebidos em revisão e aguardando análise e parecer do professor.'}
                       </p>
                     )}
 
-                    {infoExpandida.revisaoPosBanca.avaliado_em &&
-                      infoExpandida.revisaoPosBanca.avaliado_por && (
+                    {infoExpandida.revisaoPosBanca?.avaliado_em &&
+                      infoExpandida.revisaoPosBanca?.avaliado_por && (
                         <p className="mt-2 text-[11px] font-semibold opacity-80">
-                          Validado por {infoExpandida.revisaoPosBanca.avaliado_por} em{' '}
-                          {new Date(infoExpandida.revisaoPosBanca.avaliado_em).toLocaleDateString(
-                            'pt-BR',
-                          )}
+                          Analisado por {infoExpandida.revisaoPosBanca.avaliado_por} em{' '}
+                          {new Date(infoExpandida.revisaoPosBanca.avaliado_em).toLocaleDateString('pt-BR')}
                         </p>
                       )}
                   </div>
-                )}
+                );
+              })()}
+
+              {/* Histórico de Bancas Anteriores (quando o grupo passou por Reapresentação) */}
+              {infoExpandida.historicoBancas.length > 0 && (
+                <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-xs">
+                  <h3 className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                    <CalendarClock className="h-4 w-4 text-red-600" />
+                    Histórico de Apresentações Anteriores ({infoExpandida.historicoBancas.length})
+                  </h3>
+                  <div className="space-y-2">
+                    {infoExpandida.historicoBancas.map((hb) => (
+                      <div
+                        key={`hb-${hb.numero_banca}`}
+                        className="rounded-xl border border-slate-200 bg-white p-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-extrabold text-slate-900">
+                            {hb.numero_banca}ª Banca ({hb.tipo === 'primeira_banca' ? 'Defesa Inicial' : 'Reapresentação'})
+                          </span>
+                          <span className="font-mono text-[10px] font-semibold text-slate-500">
+                            {formatarDataCurtaBr(hb.data_realizacao)} • {hb.status_liberacao}
+                          </span>
+                        </div>
+                        {hb.pendencias_descricao && (
+                          <p className="mt-1.5 whitespace-pre-line text-[11px] text-slate-700">
+                            <strong>Pontos levantados:</strong> {hb.pendencias_descricao}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

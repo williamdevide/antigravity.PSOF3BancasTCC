@@ -301,7 +301,13 @@ class AuditoriaTecnicaDetalhada(BaseModel):
 
 
 class RevisaoPosBancaModel(BaseModel):
-    status: Literal["sem_revisao", "aguardando_validacao", "aceito", "ajustes_pendentes"] = "sem_revisao"
+    status: Literal[
+        "sem_revisao",
+        "aguardando_validacao",
+        "aceito",
+        "ajustes_pendentes",
+        "negado",
+    ] = "sem_revisao"
     arquivos_qtd: int = 0
     arquivos_nomes: list[str] = Field(default_factory=list)
     aceito: bool = False
@@ -309,7 +315,56 @@ class RevisaoPosBancaModel(BaseModel):
     avaliado_por: str = ""
     avaliado_em: str | None = None
     status_trabalho_aplicado: ResultadoFinalTipo | None = None
+    nova_apresentacao_agendada: bool = False
+    nova_apresentacao_data: str = ""
+    nova_apresentacao_horario: str = ""
+    nova_apresentacao_sala: str = ""
+    nova_apresentacao_motivo: str = ""
+    nova_apresentacao_agendada_por: str = ""
+    nova_apresentacao_agendada_em: str | None = None
     atualizado_em: str | None = None
+
+
+class ItemConfrontoRevisadoModel(BaseModel):
+    criterio: str
+    pilar: int = 1
+    critica_primeira_banca: str
+    situacao_revisados: Literal["resolvido", "parcial", "pendente"] = "pendente"
+    evidencia_revisados: str = ""
+    nota_anterior: float = 0.0
+    nota_sugerida_revisados: float = 0.0
+    peso_max: float = 0.0
+
+
+class AnaliseReapresentacaoModel(BaseModel):
+    analisado_em: str
+    arquivos_revisados_analisados: list[str] = Field(default_factory=list)
+    resumo_geral: str = ""
+    itens_resolvidos_qtd: int = 0
+    itens_parciais_qtd: int = 0
+    itens_pendentes_qtd: int = 0
+    p1_anterior: float = 0.0
+    p1_revisados: float = 0.0
+    p2_anterior: float = 0.0
+    p2_revisados: float = 0.0
+    confronto_itens: list[ItemConfrontoRevisadoModel] = Field(default_factory=list)
+    rubricas_revisadas_sugeridas: list[RubricaItemAvaliacao] = Field(default_factory=list)
+
+
+class HistoricoBancaSnapshotModel(BaseModel):
+    numero_banca: int = 1
+    tipo: Literal["primeira_banca", "reapresentacao"] = "primeira_banca"
+    data_realizacao: str = ""
+    duracao_formatada: str = ""
+    avaliadores: list[str] = Field(default_factory=list)
+    media_final: float = 0.0
+    p1_total: float = 0.0
+    p2_total: float = 0.0
+    p3_total: float = 0.0
+    p4_total: float = 0.0
+    status_liberacao: str = ""
+    pareceres: list[dict[str, Any]] = Field(default_factory=list)
+    pendencias_descricao: str = ""
 
 
 class RegistroHistoricoPendenciaModel(BaseModel):
@@ -378,6 +433,8 @@ class AvaliacaoGrupoModel(BaseModel):
     revisao_pos_banca: RevisaoPosBancaModel = Field(default_factory=RevisaoPosBancaModel)
     adiamento_data_futura: AdiamentoDataFuturaModel = Field(default_factory=AdiamentoDataFuturaModel)
     historico_pendencias: list[RegistroHistoricoPendenciaModel] = Field(default_factory=list)
+    analise_reapresentacao: AnaliseReapresentacaoModel | None = None
+    historico_bancas: list[HistoricoBancaSnapshotModel] = Field(default_factory=list)
 
     parecer_tecnico: str = ""
     parecer_estruturado: list[BlocoParecerTecnico] = Field(default_factory=list)
@@ -451,6 +508,26 @@ class AvaliarRevisaoPosBancaRequest(BaseModel):
     avaliador: str = "Prof. Titular"
     novo_status_liberacao: ResultadoFinalTipo | None = None
     pendencias_cumpridas: bool | None = None
+    agendar_nova_apresentacao: bool = False
+    nova_apresentacao_data: str = ""
+    nova_apresentacao_horario: str = ""
+    nova_apresentacao_sala: str = ""
+    nova_apresentacao_motivo: str = ""
+
+
+class AgendarNovaApresentacaoRequest(BaseModel):
+    ativo: bool = True
+    nova_apresentacao_data: str = ""
+    nova_apresentacao_horario: str = ""
+    nova_apresentacao_sala: str = ""
+    nova_apresentacao_motivo: str = ""
+    autor: str = "Prof. Titular"
+
+
+class AnalisarReapresentacaoRequest(BaseModel):
+    criticas_primeira_banca: list[str] = Field(default_factory=list)
+    pendencias_texto: str = ""
+    pareceres_primeira_banca: list[str] = Field(default_factory=list)
 
 
 class SalvarPendenciasGrupoRequest(BaseModel):

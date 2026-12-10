@@ -338,6 +338,10 @@ service cloud.firestore {
           'revisao_pos_banca',
           'adiamento_data_futura',
           'historico_pendencias',
+          'historico_bancas',
+          'analise_reapresentacao',
+          'rodada_banca',
+          'em_reapresentacao',
           'reaberto_por',
           'reaberto_em',
           'atualizado_em'
@@ -367,9 +371,13 @@ service cloud.firestore {
         && isValidOptionalBool(data, 'pendencias_cumpridas')
         && isValidOptionalDateOrTimestamp(data, 'pendencias_cumpridas_em')
         && isValidOptionalNullableString(data, 'pendencias_atualizado_por', 150)
-        && isValidOptionalMap(data, 'revisao_pos_banca', 20)
+        && isValidOptionalMap(data, 'revisao_pos_banca', 30)
         && isValidOptionalMap(data, 'adiamento_data_futura', 20)
         && isValidOptionalList(data, 'historico_pendencias', 200)
+        && isValidOptionalList(data, 'historico_bancas', 20)
+        && isValidOptionalMap(data, 'analise_reapresentacao', 30)
+        && isValidOptionalNumberRange(data, 'rodada_banca', 1, 10)
+        && isValidOptionalBool(data, 'em_reapresentacao')
         && isValidOptionalNullableString(data, 'reaberto_por', 150)
         && isValidOptionalDateOrTimestamp(data, 'reaberto_em')
         && isValidOptionalDateOrTimestamp(data, 'atualizado_em');
@@ -542,7 +550,7 @@ service cloud.firestore {
         && isValidOptionalNumberRange(data, 'media_nota_final_grupo', 0, 100)
         && isValidOptionalNullableString(data, 'status_liberacao_nota', 64)
         && isValidOptionalMap(data, 'adiamento_data_futura', 20)
-        && isValidOptionalMap(data, 'revisao_pos_banca', 20)
+        && isValidOptionalMap(data, 'revisao_pos_banca', 30)
         && isValidOptionalList(data, 'historico_pendencias', 200)
         && isValidOptionalNullableString(data, 'parecer_tecnico', 50000)
         && isValidOptionalDateOrTimestamp(data, 'atualizado_em')
@@ -814,6 +822,16 @@ service cloud.firestore {
         && request.resource.data.termos_aceitos == true;
 
       allow delete: if isProfessorTitular();
+    }
+
+    // ===============================================================
+    // 8. Coleção: psof3_config (Parâmetros Globais de Auditoria)
+    // ===============================================================
+    // Leitura: Docentes autorizados (modo leitura para convidados).
+    // Criação/Atualização/Exclusão: Exclusiva do Professor Titular.
+    match /psof3_config/{configId} {
+      allow read: if isAuthorizedDocente();
+      allow create, update, delete: if isProfessorTitular();
     }
 
     // ===============================================================

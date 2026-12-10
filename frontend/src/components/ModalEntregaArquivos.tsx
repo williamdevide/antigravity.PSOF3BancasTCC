@@ -162,6 +162,21 @@ export const ModalEntregaArquivos: React.FC<ModalEntregaArquivosProps> = ({
   const [statusPendRev, setStatusPendRev] = useState<ResultadoFinalTipo>(
     normalizarStatusTrabalho(statusTrabalhoAtual || grupo.status_liberacao_nota),
   );
+  const [agendarNovaAp, setAgendarNovaAp] = useState<boolean>(
+    Boolean(revisaoInicial?.nova_apresentacao_agendada),
+  );
+  const [novaApData, setNovaApData] = useState<string>(
+    revisaoInicial?.nova_apresentacao_data || '',
+  );
+  const [novaApHorario, setNovaApHorario] = useState<string>(
+    revisaoInicial?.nova_apresentacao_horario || '',
+  );
+  const [novaApSala, setNovaApSala] = useState<string>(
+    revisaoInicial?.nova_apresentacao_sala || grupo.sala || 'Metrologia',
+  );
+  const [novaApMotivo, setNovaApMotivo] = useState<string>(
+    revisaoInicial?.nova_apresentacao_motivo || '',
+  );
 
   const [carregandoLista, setCarregandoLista] = useState<boolean>(false);
   const [processandoAcao, setProcessandoAcao] = useState<string | null>(null);
@@ -499,7 +514,12 @@ export const ModalEntregaArquivos: React.FC<ModalEntregaArquivosProps> = ({
     setProcessandoAcao('avaliar-revisados');
     setFeedback(null);
     try {
-      const statusParaAplicar = decisaoAceite ? novoStatusEscolhido : null;
+      const agendarAgora = !decisaoAceite && agendarNovaAp;
+      const statusParaAplicar: ResultadoFinalTipo | null = decisaoAceite
+        ? novoStatusEscolhido
+        : agendarAgora
+        ? 'Nova Chance (Data Futura)'
+        : null;
       const res = await api.avaliarRevisaoPosBanca(grupo.id, {
         aceito: decisaoAceite,
         observacao_professor: observacaoRevisao,
@@ -507,6 +527,11 @@ export const ModalEntregaArquivos: React.FC<ModalEntregaArquivosProps> = ({
         novo_status_liberacao: statusParaAplicar,
         pendencias_cumpridas:
           decisaoAceite && statusParaAplicar === 'Aprovado' ? true : pendenciasCumpridasRev,
+        agendar_nova_apresentacao: agendarAgora,
+        nova_apresentacao_data: agendarAgora ? novaApData : '',
+        nova_apresentacao_horario: agendarAgora ? novaApHorario : '',
+        nova_apresentacao_sala: agendarAgora ? novaApSala : '',
+        nova_apresentacao_motivo: agendarAgora ? novaApMotivo : '',
       });
       setRevisaoAtual(res.revisao_pos_banca);
       if (statusParaAplicar) {
@@ -522,13 +547,51 @@ export const ModalEntregaArquivos: React.FC<ModalEntregaArquivosProps> = ({
       setFeedback({
         tipo: 'ok',
         texto: decisaoAceite
-          ? `Revisão aceita! Status do trabalho definido como "${novoStatusEscolhido}".`
-          : 'Revisão marcada como "Novos Ajustes Pendentes".',
+          ? `Arquivos Revisados Aceitos! Status do trabalho definido como "${novoStatusEscolhido}".`
+          : agendarAgora
+          ? 'Arquivos Revisados Negados e Nova Apresentação agendada com sucesso!'
+          : 'Arquivos Revisados Negados — considerações registradas no Portal.',
       });
     } catch (err) {
       setFeedback({
         tipo: 'erro',
         texto: err instanceof Error ? err.message : 'Erro ao registrar parecer dos arquivos revisados.',
+      });
+    } finally {
+      setProcessandoAcao(null);
+    }
+  };
+
+  const handleSalvarAgendamentoDireto = async (ativo: boolean) => {
+    if (!bancaConcluida || !isProfessorTitular) return;
+    setProcessandoAcao('agendar-nova-ap');
+    setFeedback(null);
+    try {
+      const res = await api.agendarNovaApresentacao(grupo.id, {
+        ativo,
+        nova_apresentacao_data: ativo ? novaApData : '',
+        nova_apresentacao_horario: ativo ? novaApHorario : '',
+        nova_apresentacao_sala: ativo ? novaApSala : '',
+        nova_apresentacao_motivo: ativo ? novaApMotivo : '',
+        autor: professorNome,
+      });
+      setRevisaoAtual(res.revisao_pos_banca);
+      setAgendarNovaAp(ativo);
+      if (onSincronizarRevisaoFirestore) {
+        await onSincronizarRevisaoFirestore(
+          res.revisao_pos_banca,
+          ativo ? 'Nova Chance (Data Futura)' : null,
+        );
+      }
+      await onAtualizarBancas();
+      setFeedback({
+        tipo: 'ok',
+        texto: res.mensagem,
+      });
+    } catch (err) {
+      setFeedback({
+        tipo: 'erro',
+        texto: err instanceof Error ? err.message : 'Erro ao agendar nova apresentação.',
       });
     } finally {
       setProcessandoAcao(null);
@@ -1461,16 +1524,16 @@ export const ModalEntregaArquivos: React.FC<ModalEntregaArquivosProps> = ({
                           onClick={() => setDecisaoAceite(false)}
                           className={`flex items-center justify-center gap-2 rounded-xl border-2 px-4 py-3 text-xs font-extrabold transition cursor-pointer ${
                             !decisaoAceite
-                              ? 'border-orange-500 bg-orange-500 text-white shadow-xs'
-                              : 'border-slate-300 bg-white text-slate-700 hover:border-orange-400'
+                              ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                              : 'border-slate-300 bg-white text-slate-700 hover:border-rose-400'
                           }`}
                         >
                           <XCircle className="h-4 w-4" />
-                          Solicitar Novos Ajustes (Não Aceito)
+                          Arquivos Revisados Negados
                         </button>
                       </div>
 
-                      {/* Seletor dos 3 Status Possíveis (liberado SOMENTE quando Aceito) */}
+                      {/* Seletor dos 3 Status Possíveis (liberado SOMENTE quando Aceito) ou Agendamento de Nova Apresentação (quando Negado) */}
                       {decisaoAceite ? (
                         <div className="rounded-xl border border-emerald-300 bg-white p-3.5 space-y-2">
                           <label className="block text-[11px] font-extrabold uppercase tracking-wider text-emerald-900">
@@ -1498,9 +1561,72 @@ export const ModalEntregaArquivos: React.FC<ModalEntregaArquivosProps> = ({
                           </p>
                         </div>
                       ) : (
-                        <div className="rounded-lg border border-orange-200 bg-orange-50 px-3 py-2 text-[11px] text-orange-900">
-                          A alteração do status final do trabalho só é liberada após o Professor
-                          Titular marcar os arquivos revisados como <strong>Aceitos</strong>.
+                        <div className="space-y-3 rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 text-xs text-rose-950">
+                          <p className="text-[11px]">
+                            Ao negar os arquivos revisados, o status do 2º shape muda para{' '}
+                            <strong>Arquivos Revisados Negados</strong>. Opcionalmente, agende abaixo uma{' '}
+                            <strong>Nova Apresentação (Reapresentação)</strong>.
+                          </p>
+                          <label className="flex cursor-pointer items-center gap-2 font-bold text-rose-900">
+                            <input
+                              type="checkbox"
+                              checked={agendarNovaAp}
+                              onChange={(e) => setAgendarNovaAp(e.target.checked)}
+                              className="h-4 w-4 accent-rose-600"
+                            />
+                            <span>Agendar Nova Apresentação (Reapresentação) junto com esta decisão</span>
+                          </label>
+                          {agendarNovaAp && (
+                            <div className="grid gap-2.5 sm:grid-cols-3 pt-1">
+                              <div>
+                                <label className="block text-[10px] font-bold uppercase text-rose-800">
+                                  Data da Nova Banca
+                                </label>
+                                <input
+                                  type="date"
+                                  value={novaApData}
+                                  onChange={(e) => setNovaApData(e.target.value)}
+                                  className="mt-1 w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold uppercase text-rose-800">
+                                  Horário
+                                </label>
+                                <input
+                                  type="text"
+                                  value={novaApHorario}
+                                  onChange={(e) => setNovaApHorario(e.target.value)}
+                                  placeholder="Ex: 14:00 (2º Horário)"
+                                  className="mt-1 w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] font-bold uppercase text-rose-800">
+                                  Sala / Local
+                                </label>
+                                <input
+                                  type="text"
+                                  value={novaApSala}
+                                  onChange={(e) => setNovaApSala(e.target.value)}
+                                  placeholder="Ex: Lab 03 / Metrologia"
+                                  className="mt-1 w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                                />
+                              </div>
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] font-bold uppercase text-rose-800">
+                                  Motivo / Escopo da Reapresentação
+                                </label>
+                                <input
+                                  type="text"
+                                  value={novaApMotivo}
+                                  onChange={(e) => setNovaApMotivo(e.target.value)}
+                                  placeholder="Ex: Demonstrar persistência real no BD online e correções ABNT."
+                                  className="mt-1 w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                                />
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
 
@@ -1536,6 +1662,72 @@ export const ModalEntregaArquivos: React.FC<ModalEntregaArquivosProps> = ({
                             <Save className="h-4 w-4" />
                           )}
                           Confirmar Parecer da Revisão
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Agendamento Independente de Nova Apresentação (mesmo sem novos arquivos revisados ainda) */}
+                  {isProfessorTitular && bancaConcluida && (
+                    <div className="space-y-3 rounded-xl border border-red-200 bg-red-50/50 p-4 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-extrabold uppercase tracking-wider text-red-900">
+                            Agendamento de Nova Apresentação (Reapresentação)
+                          </h4>
+                          <p className="text-[11px] text-red-800/85">
+                            Defina ou atualize a data, horário e sala da 2ª banca para exibição imediata no Portal do Aluno.
+                          </p>
+                        </div>
+                        {revisaoAtual?.nova_apresentacao_agendada && (
+                          <button
+                            type="button"
+                            disabled={processandoAcao !== null}
+                            onClick={() => void handleSalvarAgendamentoDireto(false)}
+                            className="cursor-pointer rounded-lg border border-red-300 bg-white px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100"
+                          >
+                            Remover Agendamento
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid gap-2.5 sm:grid-cols-3">
+                        <input
+                          type="date"
+                          value={novaApData}
+                          onChange={(e) => setNovaApData(e.target.value)}
+                          className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                        />
+                        <input
+                          type="text"
+                          value={novaApHorario}
+                          onChange={(e) => setNovaApHorario(e.target.value)}
+                          placeholder="Horário (ex: 14:00)"
+                          className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        />
+                        <input
+                          type="text"
+                          value={novaApSala}
+                          onChange={(e) => setNovaApSala(e.target.value)}
+                          placeholder="Sala (ex: Lab 03)"
+                          className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={novaApMotivo}
+                          onChange={(e) => setNovaApMotivo(e.target.value)}
+                          placeholder="Motivo / orientações da nova banca..."
+                          className="flex-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          disabled={processandoAcao !== null || !novaApData}
+                          onClick={() => void handleSalvarAgendamentoDireto(true)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-extrabold text-white transition hover:bg-red-700 disabled:opacity-50"
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          Agendar Nova Apresentação
                         </button>
                       </div>
                     </div>

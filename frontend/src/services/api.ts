@@ -3,7 +3,9 @@ import type {
   AdiamentoDataFutura,
   AgentStatus,
   AgentSummary,
+  AnaliseReapresentacao,
   ArvoreArquivosResponse,
+  AuditoriaParametrosConfigDoc,
   AvaliacaoGrupo,
   ConfigEnv,
   ExecucaoHistorico,
@@ -334,6 +336,11 @@ export const api = {
       avaliador: string;
       novo_status_liberacao?: ResultadoFinalTipo | null;
       pendencias_cumpridas?: boolean;
+      agendar_nova_apresentacao?: boolean;
+      nova_apresentacao_data?: string;
+      nova_apresentacao_horario?: string;
+      nova_apresentacao_sala?: string;
+      nova_apresentacao_motivo?: string;
     },
   ) =>
     request<{
@@ -344,6 +351,59 @@ export const api = {
     }>(`/api/bancas/${encodeURIComponent(grupoId)}/revisados/avaliar`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  agendarNovaApresentacao: (
+    grupoId: string,
+    payload: {
+      ativo: boolean;
+      nova_apresentacao_data?: string;
+      nova_apresentacao_horario?: string;
+      nova_apresentacao_sala?: string;
+      nova_apresentacao_motivo?: string;
+      autor?: string;
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      mensagem: string;
+      revisao_pos_banca: RevisaoPosBanca;
+      banca: AvaliacaoGrupo;
+    }>(`/api/bancas/${encodeURIComponent(grupoId)}/reapresentacao/agendar`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  analisarRevisadosReapresentacao: (
+    grupoId: string,
+    payload: {
+      criticas_primeira_banca?: string[];
+      pendencias_texto?: string;
+      pareceres_primeira_banca?: string[];
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      mensagem: string;
+      analise_reapresentacao: AnaliseReapresentacao;
+      banca: AvaliacaoGrupo;
+    }>(`/api/bancas/${encodeURIComponent(grupoId)}/reapresentacao/analisar-revisados`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getParametrosAuditoria: () =>
+    request<AuditoriaParametrosConfigDoc>('/api/auditoria/parametros'),
+
+  saveParametrosAuditoria: (payload: AuditoriaParametrosConfigDoc) =>
+    request<AuditoriaParametrosConfigDoc>('/api/auditoria/parametros', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  resetParametrosAuditoria: () =>
+    request<AuditoriaParametrosConfigDoc>('/api/auditoria/parametros/reset', {
+      method: 'POST',
     }),
 
   salvarPendenciasBackend: (

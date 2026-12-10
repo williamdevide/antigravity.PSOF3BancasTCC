@@ -45,10 +45,18 @@ from .firebase_service import (
     sincronizar_avaliacao_firestore,
     validar_permissao_docente_backend,
 )
+from .auditoria_parametros import (
+    AuditoriaParametrosConfigDoc,
+    ler_parametros_auditoria,
+    resetar_parametros_auditoria,
+    salvar_parametros_auditoria,
+)
 from .models import (
     AdiamentoDataFuturaModel,
+    AgendarNovaApresentacaoRequest,
     AgentStatusResponse,
     AgentSummaryModel,
+    AnalisarReapresentacaoRequest,
     AtualizarAdiamentoDataFuturaRequest,
     AuditoriaTecnicaDetalhada,
     AvaliacaoGrupoModel,
@@ -68,6 +76,8 @@ from .report_generator import (
 )
 from .tcc_auditor import (
     _pasta_possui_arquivos_reais,
+    agendar_nova_apresentacao_backend,
+    analisar_revisados_para_reapresentacao_backend,
     atualizar_adiamento_data_futura_backend,
     avaliar_revisao_pos_banca_backend,
     banca_esta_concluida_no_backend,
@@ -401,6 +411,8 @@ def _sanitizar_banca_publica(b: AvaliacaoGrupoModel) -> AvaliacaoGrupoModel:
         revisao_pos_banca=RevisaoPosBancaModel(),
         adiamento_data_futura=AdiamentoDataFuturaModel(),
         historico_pendencias=[],
+        analise_reapresentacao=None,
+        historico_bancas=[],
         parecer_tecnico="",
         parecer_estruturado=[],
         pontos_fortes=[],
@@ -931,6 +943,11 @@ def avaliar_revisao_pos_banca_endpoint(
             observacao_professor=payload.observacao_professor,
             avaliador=payload.avaliador,
             novo_status_liberacao=payload.novo_status_liberacao,
+            agendar_nova_apresentacao=payload.agendar_nova_apresentacao,
+            nova_apresentacao_data=payload.nova_apresentacao_data,
+            nova_apresentacao_horario=payload.nova_apresentacao_horario,
+            nova_apresentacao_sala=payload.nova_apresentacao_sala,
+            nova_apresentacao_motivo=payload.nova_apresentacao_motivo,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -939,11 +956,108 @@ def avaliar_revisao_pos_banca_endpoint(
         "mensagem": (
             "Arquivos revisados aceitos e parecer do Professor Titular registrado!"
             if payload.aceito
-            else "Parecer registrado: novos ajustes solicitados para os arquivos revisados."
+            else (
+                "Arquivos revisados negados e Nova Apresentação agendada!"
+                if payload.agendar_nova_apresentacao
+                else "Arquivos revisados negados — ajustes pendentes registrados."
+            )
         ),
         "revisao_pos_banca": banca_atualizada.revisao_pos_banca.model_dump(),
         "banca": banca_atualizada.model_dump(),
     }
+
+
+@app.post("/api/bancas/{grupo_id}/reapresentacao/agendar")
+def agendar_nova_apresentacao_endpoint(
+    grupo_id: str,
+    payload: AgendarNovaApresentacaoRequest,
+    request: Request,
+) -> dict[str, Any]:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=True,
+    )
+    try:
+        banca_atualizada = agendar_nova_apresentacao_backend(
+            grupo_id=grupo_id,
+            ativo=payload.ativo,
+            nova_apresentacao_data=payload.nova_apresentacao_data,
+            nova_apresentacao_horario=payload.nova_apresentacao_horario,
+            nova_apresentacao_sala=payload.nova_apresentacao_sala,
+            nova_apresentacao_motivo=payload.nova_apresentacao_motivo,
+            autor=payload.autor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "mensagem": (
+            "Nova Apresentação agendada com sucesso!"
+            if payload.ativo
+            else "Agendamento de Nova Apresentação removido."
+        ),
+        "revisao_pos_banca": banca_atualizada.revisao_pos_banca.model_dump(),
+        "banca": banca_atualizada.model_dump(),
+    }
+
+
+@app.post("/api/bancas/{grupo_id}/reapresentacao/analisar-revisados")
+def analisar_revisados_reapresentacao_endpoint(
+    grupo_id: str,
+    payload: AnalisarReapresentacaoRequest,
+    request: Request,
+) -> dict[str, Any]:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
+    try:
+        banca_atualizada, analise = analisar_revisados_para_reapresentacao_backend(
+            grupo_id=grupo_id,
+            criticas_primeira_banca=payload.criticas_primeira_banca,
+            pendencias_texto=payload.pendencias_texto,
+            pareceres_primeira_banca=payload.pareceres_primeira_banca,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "mensagem": analise.resumo_geral,
+        "analise_reapresentacao": analise.model_dump(),
+        "banca": banca_atualizada.model_dump(),
+    }
+
+
+@app.get("/api/auditoria/parametros")
+def obter_parametros_auditoria_endpoint(request: Request) -> dict[str, Any]:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
+    return ler_parametros_auditoria().model_dump()
+
+
+@app.put("/api/auditoria/parametros")
+def salvar_parametros_auditoria_endpoint(
+    payload: AuditoriaParametrosConfigDoc,
+    request: Request,
+) -> dict[str, Any]:
+    _, email_titular = validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=True,
+    )
+    salvo = salvar_parametros_auditoria(payload, autor=email_titular or "Professor Titular")
+    return salvo.model_dump()
+
+
+@app.post("/api/auditoria/parametros/reset")
+def resetar_parametros_auditoria_endpoint(request: Request) -> dict[str, Any]:
+    _, email_titular = validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=True,
+    )
+    restaurado = resetar_parametros_auditoria(autor=email_titular or "Professor Titular")
+    return restaurado.model_dump()
 
 
 @app.get("/api/bancas/{grupo_id}/revisados/{nome_arquivo}")

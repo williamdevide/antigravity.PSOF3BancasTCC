@@ -1901,6 +1901,157 @@ def test_simulacao_aluno_temporaria_exclusiva_titular(monkeypatch):
         assert b["media_nota_final_grupo"] == 0.0
 
 
+def test_parametros_auditoria_crud_perfis_e_aplicacao_no_motor(monkeypatch, tmp_path):
+    """Valida GET/PUT/RESET de /api/auditoria/parametros e efeito real no cálculo de rubricas e whitelist."""
+    from backend.app import auditoria_parametros as ap_mod
+    from backend.app.models import AuditoriaTecnicaDetalhada
+    from backend.app.tcc_auditor import _calcular_rubricas_deterministicas, _classificar_chave_persistencia_fora_bd
+
+    arq_tmp = tmp_path / "auditoria_parametros.json"
+    monkeypatch.setattr(ap_mod, "_caminho_arquivo_parametros", lambda: arq_tmp)
+
+    # 1. GET inicial retorna 3 perfis com normal ativo
+    r_get = client.get("/api/auditoria/parametros")
+    assert r_get.status_code == 200
+    doc = r_get.json()
+    assert doc["perfil_ativo"] == "normal"
+    assert set(doc["perfis"].keys()) == {"leve", "normal", "rigoroso"}
+
+    # 2. Mudar perfil ativo para 'leve' + adicionar chave customizada na whitelist -> 0 penalidade de 0 INSERTs e chave liberada
+    doc["perfil_ativo"] = "leve"
+    doc["perfis"]["leve"]["banco_persistencia"]["chaves_localstorage_whitelist"].append("cache_personalizado_xyz")
+    r_put = client.put("/api/auditoria/parametros", json=doc)
+    assert r_put.status_code == 200
+    assert r_put.json()["perfil_ativo"] == "leve"
+    assert arq_tmp.exists()
+
+    det = AuditoriaTecnicaDetalhada(
+        sql_tabelas=["usuarios", "pedidos"],
+        sql_tabelas_qtd=2,
+        sql_inserts_por_tabela={"usuarios": 0, "pedidos": 0},
+        sql_total_registros_inseridos=0,
+        banco_provedor_nuvem="Supabase (PostgreSQL Cloud)",
+        banco_url_detectada="https://demo.supabase.co",
+        banco_online_ativo_e_apontado=True,
+        tabelas_sql_presentes_online_qtd=2,
+    )
+    r23_leve = next(r for r in _calcular_rubricas_deterministicas(det, 100.0) if r.codigo == "2.3")
+    assert r23_leve.nota == 9.4  # No perfil leve, 0 INSERTs no .sql com BD online é tolerado (0 desconto)
+
+    cls_wl, _, _ = _classificar_chave_persistencia_fora_bd(
+        chave="cache_personalizado_xyz",
+        arquivo="src/app.ts",
+        tem_cloud_auth_no_arquivo=False,
+        tabelas_auditadas_map={},
+        tabelas_explicitamente_ausentes=set(),
+        possui_banco_nuvem=True,
+    )
+    assert cls_wl == "cache_espelho_bd"
+
+    # 3. Reset restaura padrão normal (desconto -1.50 pt por 0 INSERTs -> 7.9)
+    r_rst = client.post("/api/auditoria/parametros/reset")
+    assert r_rst.status_code == 200
+    assert r_rst.json()["perfil_ativo"] == "normal"
+    r23_norm = next(r for r in _calcular_rubricas_deterministicas(det, 100.0) if r.codigo == "2.3")
+    assert abs(r23_norm.nota - 7.9) < 0.01
+
+
+def test_fluxo_revisados_negado_agendamento_e_confronto_reapresentacao():
+    """Valida negação de revisados com agendamento de nova apresentação e confronto automático revisados/ vs 1ª banca."""
+    import shutil
+    from backend.app.config_manager import ler_avaliacoes_salvas, salvar_avaliacoes_salvas
+    from backend.app.tcc_auditor import resolver_ou_criar_pasta_revisados
+
+    gid = "I2DEV-A_Grupo01"
+    salvas_orig = ler_avaliacoes_salvas()
+    registro_orig = dict(salvas_orig[gid]) if gid in salvas_orig else None
+    pasta_rev = None
+    pasta_grupo = None
+
+    try:
+        # 1. Enviar arquivo revisado (.sql completo com inserts)
+        r_up = client.post(
+            f"/api/bancas/{gid}/revisados",
+            files=[
+                (
+                    "arquivos",
+                    (
+                        "CTDS-2026-02-BD-Revisado.sql",
+                        b"CREATE TABLE usuarios (id INT PRIMARY KEY, nome VARCHAR(80));\nINSERT INTO usuarios VALUES (1, 'Ana'), (2, 'Bruno');",
+                        "text/plain",
+                    ),
+                ),
+                (
+                    "arquivos",
+                    (
+                        "links.txt",
+                        b"GitHub: https://github.com/exemplo/repo\nDeploy: https://exemplo.vercel.app\n",
+                        "text/plain",
+                    ),
+                ),
+            ],
+        )
+        assert r_up.status_code == 200
+        pasta_rev, pasta_grupo, _, _ = resolver_ou_criar_pasta_revisados(gid, criar_se_ausente=False)
+
+        # 2. Negar revisados já agendando Nova Apresentação
+        r_neg = client.post(
+            f"/api/bancas/{gid}/revisados/avaliar",
+            json={
+                "aceito": False,
+                "observacao_professor": "Faltou corrigir deploy online.",
+                "avaliador": "Prof. William",
+                "agendar_nova_apresentacao": True,
+                "nova_apresentacao_data": "2026-12-15",
+                "nova_apresentacao_horario": "14:00",
+                "nova_apresentacao_sala": "Lab 03",
+                "nova_apresentacao_motivo": "Reapresentação técnica do sistema e BD.",
+            },
+        )
+        assert r_neg.status_code == 200
+        rev_data = r_neg.json()["revisao_pos_banca"]
+        assert rev_data["aceito"] is False
+        assert rev_data["status"] == "ajustes_pendentes"
+        assert rev_data["nova_apresentacao_agendada"] is True
+        assert rev_data["nova_apresentacao_data"] == "2026-12-15"
+        assert rev_data["nova_apresentacao_sala"] == "Lab 03"
+
+        # 3. Executar confronto automático de revisados/ vs críticas da 1ª banca
+        r_conf = client.post(
+            f"/api/bancas/{gid}/reapresentacao/analisar-revisados",
+            json={
+                "criticas_primeira_banca": ["Script SQL ausente ou sem registros"],
+                "pendencias_texto": "Corrigir script SQL e persistência de banco de dados.",
+                "pareceres_primeira_banca": ["Necessário entregar BD SQL completo."],
+            },
+        )
+        assert r_conf.status_code == 200
+        analise = r_conf.json()["analise_reapresentacao"]
+        assert len(analise["arquivos_revisados_analisados"]) == 2
+        assert len(analise["confronto_itens"]) >= 1
+        assert len(analise["rubricas_revisadas_sugeridas"]) > 0
+
+        # 4. Cancelar agendamento via endpoint dedicado
+        r_ag = client.post(
+            f"/api/bancas/{gid}/reapresentacao/agendar",
+            json={"ativo": False, "autor": "Prof. William"},
+        )
+        assert r_ag.status_code == 200
+        assert r_ag.json()["revisao_pos_banca"]["nova_apresentacao_agendada"] is False
+    finally:
+        if pasta_rev and pasta_rev.exists():
+            shutil.rmtree(pasta_rev, ignore_errors=True)
+        if pasta_grupo and pasta_grupo.exists() and not any(pasta_grupo.iterdir()):
+            shutil.rmtree(pasta_grupo, ignore_errors=True)
+        salvas_rest = ler_avaliacoes_salvas()
+        if registro_orig is not None:
+            salvas_rest[gid] = registro_orig
+        else:
+            salvas_rest.pop(gid, None)
+        salvar_avaliacoes_salvas(salvas_rest)
+
+
+
 
 
 

@@ -17,6 +17,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -26,6 +28,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import httpx
 
+from .auditoria_parametros import obter_perfil_auditoria_ativo
 from .config_manager import (
     ler_avaliacoes_salvas,
     ler_env,
@@ -36,11 +39,13 @@ from .config_manager import (
 from .firebase_service import sincronizar_avaliacao_firestore
 from .models import (
     AdiamentoDataFuturaModel,
+    AnaliseReapresentacaoModel,
     AuditoriaArquivoItem,
     AuditoriaTabelaBanco,
     AuditoriaTecnicaDetalhada,
     AvaliacaoGrupoModel,
     BlocoParecerTecnico,
+    ItemConfrontoRevisadoModel,
     ItemPersistenciaForaBD,
     NivelMSEP,
     NotaIndividualIntegrante,
@@ -85,10 +90,13 @@ def _normalizar_slug(texto: str) -> str:
 def calcular_nivel_msep(nota: float, peso_max: float) -> NivelMSEP:
     if peso_max <= 0:
         return "Pleno"
+    perfil = obter_perfil_auditoria_ativo()
+    corte_insuf = float(perfil.cortes_msep.corte_insuficiente_pct)
+    corte_avan = float(perfil.cortes_msep.corte_avancado_pct)
     pct = (nota / peso_max) * 100.0
-    if pct < 50.0:
+    if pct < corte_insuf:
         return "Insuficiente"
-    if pct < 90.0:
+    if pct < corte_avan:
         return "Pleno"
     return "Avançado"
 
@@ -164,10 +172,14 @@ def recalcular_totais_avaliacao(avaliacao: AvaliacaoGrupoModel) -> AvaliacaoGrup
         ind.itens_insuficientes = insuf_aluno
         ind.possui_item_insuficiente = len(insuf_aluno) > 0
 
+        perfil_cortes = obter_perfil_auditoria_ativo().cortes_msep
+        nota_min_aprov = float(perfil_cortes.nota_minima_aprovacao)
+        reter_por_insuf = bool(perfil_cortes.reter_por_item_insuficiente_p1_p3)
+
         if avaliacao.status_liberacao_manual:
             ind.resultado = avaliacao.status_liberacao_manual
-        elif ind.nota_final >= 50.0:
-            if ind.possui_item_insuficiente:
+        elif ind.nota_final >= nota_min_aprov:
+            if reter_por_insuf and ind.possui_item_insuficiente:
                 ind.resultado = "Nota Retida (Pendências)"
             else:
                 ind.resultado = "Aprovado"
@@ -201,13 +213,17 @@ def recalcular_totais_avaliacao(avaliacao: AvaliacaoGrupoModel) -> AvaliacaoGrup
     avaliacao.itens_insuficientes_grupo = todos_insuf_grupo
     avaliacao.possui_item_insuficiente_grupo = len(todos_insuf_grupo) > 0
 
+    perfil_cortes_grp = obter_perfil_auditoria_ativo().cortes_msep
+    nota_min_grp = float(perfil_cortes_grp.nota_minima_aprovacao)
+    reter_insuf_grp = bool(perfil_cortes_grp.reter_por_item_insuficiente_p1_p3)
+
     if avaliacao.status_liberacao_manual:
         avaliacao.status_liberacao_nota = avaliacao.status_liberacao_manual
     elif not avaliacao.entregue_na_pasta:
         avaliacao.status_liberacao_nota = "Nota Retida (Pendências)"
-    elif avaliacao.media_nota_final_grupo >= 50.0 and avaliacao.possui_item_insuficiente_grupo:
+    elif avaliacao.media_nota_final_grupo >= nota_min_grp and reter_insuf_grp and avaliacao.possui_item_insuficiente_grupo:
         avaliacao.status_liberacao_nota = "Nota Retida (Pendências)"
-    elif avaliacao.media_nota_final_grupo >= 50.0:
+    elif avaliacao.media_nota_final_grupo >= nota_min_grp:
         avaliacao.status_liberacao_nota = "Aprovado"
     else:
         avaliacao.status_liberacao_nota = "Nova Chance (Data Futura)"
@@ -484,16 +500,20 @@ def _analisar_script_sql(caminho_sql: Path, det: AuditoriaTecnicaDetalhada) -> d
         qtd = _contar_tuplas_values_sql(bloco_values)
         det.sql_inserts_por_tabela[tabela] = det.sql_inserts_por_tabela.get(tabela, 0) + qtd
 
+    perfil_bd = obter_perfil_auditoria_ativo().banco_persistencia
+    min_ins_ref = int(perfil_bd.min_inserts_por_tabela_referencia)
+
     det.sql_total_registros_inseridos = sum(det.sql_inserts_por_tabela.values())
     det.sql_tabelas_abaixo_20 = [
         f"{t} ({qtd} reg)"
         for t, qtd in det.sql_inserts_por_tabela.items()
-        if qtd < 20
+        if min_ins_ref > 0 and qtd < min_ins_ref
     ]
     tabelas_sem_inserts = [t for t, qtd in det.sql_inserts_por_tabela.items() if qtd == 0]
-    # Sugestão de boas práticas era de 20 registros por tabela, mas possuir registros em todas as tabelas já atende ao povoamento
+    # Sugestão de boas práticas configurável (padrão 20 registros/tabela), com conformidade garantida se todas possuem INSERT ou tolerância ativa
     det.sql_atende_min_20_por_tabela = (
-        det.sql_tabelas_qtd > 0 and len(tabelas_sem_inserts) == 0
+        det.sql_tabelas_qtd > 0
+        and (len(tabelas_sem_inserts) == 0 or bool(perfil_bd.tolerar_sql_sem_inserts_se_bd_online))
     )
 
     det.sql_possui_pk = bool(re.search(r"\bPRIMARY\s+KEY\b", sql_limpo, re.IGNORECASE))
@@ -563,6 +583,16 @@ def _classificar_chave_persistencia_fora_bd(
     Classifica uma chave não-UI em `cache_espelho_bd` ou `exclusivo_fora_bd`.
     Retorna `(classificacao, tabela_relacionada, motivo)`.
     """
+    perfil_ativo = obter_perfil_auditoria_ativo()
+    whitelist_ls = [w.lower() for w in (perfil_ativo.banco_persistencia.chaves_localstorage_whitelist or []) if w]
+    chave_low = (chave or "").strip().lower()
+    if any(w == chave_low or w in chave_low for w in whitelist_ls):
+        return (
+            "cache_espelho_bd",
+            "whitelist_configurada",
+            f"Chave '{chave}' liberada na Whitelist de Parâmetros da Auditoria (0 penalidade)",
+        )
+
     ch_stems = _stems_identificador_bd(chave)
     tabela_relacionada = ""
 
@@ -1967,10 +1997,17 @@ def _calcular_rubricas_deterministicas(
     media_4_1: float = 6.4,
     media_4_2: float = 6.1,
 ) -> list[RubricaItemAvaliacao]:
-    """Calcula a nota e justificativa de cada rubrica MSEP com base nas evidências reais extraídas."""
+    """Calcula a nota e justificativa de cada rubrica MSEP com base nas evidências reais extraídas e nos parâmetros configurados."""
+    perfil = obter_perfil_auditoria_ativo()
+    p_ent = perfil.entregas_nomenclatura
+    p_doc = perfil.monografia_abnt
+    p_bd = perfil.banco_persistencia
+    p_dep = perfil.deploy_github_slides
+
     secoes_ok = sum(1 for v in det.secoes_abnt_detectadas.values() if v)
     total_secoes = max(1, len(det.secoes_abnt_detectadas))
-    ratio_secoes = secoes_ok / total_secoes
+    alvo_secoes = max(1, min(total_secoes, int(p_doc.min_secoes_abnt_nota_cheia)))
+    ratio_secoes = min(1.0, secoes_ok / alvo_secoes)
 
     rubricas_calculadas: list[RubricaItemAvaliacao] = []
 
@@ -1984,12 +2021,19 @@ def _calcular_rubricas_deterministicas(
 
         if cod == "1.1":  # Monografia ABNT (8.0)
             ratio_abnt = (det.abnt_score_pct / 100.0) if det.checklist_abnt else 0.85
-            peso_texto = 0.15 if det.monografia_palavras >= 3500 else (0.08 if det.monografia_palavras >= 1500 else 0.0)
-            fator = min(1.0, (ratio_secoes * 0.55) + (ratio_abnt * 0.30) + peso_texto)
-            if det.docx_somente_imagens:
-                fator = max(0.55, fator - 0.10)
+            peso_sec = float(p_doc.peso_secoes_abnt_pct) / 100.0
+            peso_form = float(p_doc.peso_formatacao_abnt_pct) / 100.0
+            peso_restante = max(0.0, 1.0 - peso_sec - peso_form)
+            peso_texto = (
+                peso_restante
+                if det.monografia_palavras >= int(p_doc.min_palavras_avancado)
+                else (peso_restante * 0.53 if det.monografia_palavras >= int(p_doc.min_palavras_pleno) else 0.0)
+            )
+            fator = min(1.0, (ratio_secoes * peso_sec) + (ratio_abnt * peso_form) + peso_texto)
+            if det.docx_somente_imagens and p_doc.penalizar_docx_somente_imagens:
+                fator = max(0.55, fator - (float(p_doc.desconto_docx_imagens_pct) / 100.0))
             if conformidade_nomenclatura_pct < 100:
-                fator = max(0.50, fator - 0.03)
+                fator = max(0.50, fator - (float(p_ent.desconto_nomenclatura_pct_1_1) / 100.0))
             nota = round(peso * fator, 2)
             falt_txt = ", ".join(det.secoes_abnt_faltantes) if det.secoes_abnt_faltantes else "Nenhuma"
             evidencias = [
@@ -2003,7 +2047,7 @@ def _calcular_rubricas_deterministicas(
             )
 
         elif cod == "1.2":  # Requisitos RF/RNF (3.0)
-            if det.rfs_detectados_qtd >= 6 and det.rnfs_detectados_qtd >= 4:
+            if det.rfs_detectados_qtd >= int(p_doc.min_rfs_avancado) and det.rnfs_detectados_qtd >= int(p_doc.min_rnfs_avancado):
                 nota = 2.85 if det.rfs_detectados_qtd < 12 else 3.0
             elif det.secoes_abnt_detectadas.get("Requisitos (RF / RNF)"):
                 nota = 2.4
@@ -2108,8 +2152,8 @@ def _calcular_rubricas_deterministicas(
                 pts_b += 0.8
             if det.backend_possui_tratamento_erro:
                 pts_b += 0.7
-            if det.zip_alertas_seguranca:
-                pts_b = max(4.5, pts_b - 1.5)
+            if det.zip_alertas_seguranca and p_dep.penalizar_alerta_seguranca_backend:
+                pts_b = max(4.5, pts_b - float(p_dep.desconto_alerta_seguranca_backend))
             nota = round(min(10.0, pts_b), 2)
             evidencias = [
                 f"Módulos Backend/Serviços: {qtd_back} | Rotas/Ações API detectadas: {qtd_rotas}",
@@ -2151,10 +2195,15 @@ def _calcular_rubricas_deterministicas(
             tabelas_sem_reg = [t for t, qtd in det.sql_inserts_por_tabela.items() if qtd == 0]
             tem_todas_tabelas_com_reg = (det.sql_tabelas_qtd > 0 and len(tabelas_sem_reg) == 0)
 
+            hosts_whitelist = [h.lower() for h in (p_bd.hosts_banco_confiaveis_whitelist or []) if h]
+            url_bd_ou_deploy = f"{det.banco_url_detectada or ''} {det.bd_config_host_detectado or ''} {det.deploy_url or ''}".lower()
+            host_em_whitelist = bool(hosts_whitelist and any(h in url_bd_ou_deploy for h in hosts_whitelist))
+
             tem_banco_nuvem_reconhecido = bool(
                 (det.hospedado_vm_oracle and det.banco_online_ativo_e_apontado)
                 or (det.banco_online_ativo_e_apontado and det.tabelas_sql_presentes_online_qtd > 0)
                 or (det.banco_provedor_nuvem and det.tabelas_sql_presentes_online_qtd > 0)
+                or (host_em_whitelist and det.banco_online_ativo_e_apontado)
             )
 
             desconto_sql_desc = ""
@@ -2163,12 +2212,21 @@ def _calcular_rubricas_deterministicas(
             elif tem_banco_nuvem_reconhecido:
                 nota_base = 9.4
                 if det.sql_total_registros_inseridos == 0:
-                    nota_base = max(4.5, round(nota_base - 1.5, 2))
-                    desconto_sql_desc = "Abatimento proporcional de -1,50 pt por 0 registros INSERT no .sql"
+                    desc_zero = 0.0 if p_bd.tolerar_sql_sem_inserts_se_bd_online else float(p_bd.desconto_sql_zero_inserts)
+                    if desc_zero > 0:
+                        nota_base = max(4.5, round(nota_base - desc_zero, 2))
+                        desconto_sql_desc = f"Abatimento proporcional de -{desc_zero:.2f} pt por 0 registros INSERT no .sql".replace(".", ",")
+                    else:
+                        desconto_sql_desc = "0 registros INSERT no .sql tolerados por parâmetro (BD online ativo)"
                 elif len(tabelas_sem_reg) > 0:
-                    desc_parcial = min(1.0, round(0.35 * len(tabelas_sem_reg), 2))
-                    nota_base = max(5.0, round(nota_base - desc_parcial, 2))
-                    desconto_sql_desc = f"Abatimento proporcional de -{desc_parcial:.2f} pt por {len(tabelas_sem_reg)} tabela(s) sem INSERT no .sql"
+                    desc_parcial = (
+                        0.0
+                        if p_bd.tolerar_sql_sem_inserts_se_bd_online
+                        else min(float(p_bd.teto_desconto_parcial_inserts), round(float(p_bd.desconto_tabela_sem_insert) * len(tabelas_sem_reg), 2))
+                    )
+                    if desc_parcial > 0:
+                        nota_base = max(5.0, round(nota_base - desc_parcial, 2))
+                        desconto_sql_desc = f"Abatimento proporcional de -{desc_parcial:.2f} pt por {len(tabelas_sem_reg)} tabela(s) sem INSERT no .sql"
                 else:
                     nota_base = 9.8 if (det.sql_possui_rls or det.sql_possui_indices) else 9.4
             elif tem_todas_tabelas_com_reg:
@@ -2182,10 +2240,13 @@ def _calcular_rubricas_deterministicas(
                 nota_base = max(2.5, nota_base - 3.0)
 
             p_info_23 = _avaliar_persistencia_fora_bd(det)
-            if p_info_23["severa"]:
+            if p_info_23["severa"] and (not p_info_23["usa_json"] or p_bd.penalizar_json_local_servidor):
                 nota = min(3.8, max(2.0, round(nota_base - 5.5, 2)))
-            elif p_info_23["moderada"]:
-                desconto_mod = min(2.5, round(1.0 + 0.4 * p_info_23["qtd_exclusivos"], 2))
+            elif p_info_23["moderada"] and p_bd.penalizar_localstorage_moderado:
+                desconto_mod = min(
+                    float(p_bd.desconto_localstorage_teto),
+                    round(float(p_bd.desconto_localstorage_base) + float(p_bd.desconto_localstorage_por_chave) * p_info_23["qtd_exclusivos"], 2),
+                )
                 nota = max(5.0, round(nota_base - desconto_mod, 2)) if nota_base >= 5.0 else round(max(2.0, nota_base - desconto_mod), 2)
             else:
                 nota = round(nota_base, 2)
@@ -2249,9 +2310,18 @@ def _calcular_rubricas_deterministicas(
                 or (det.hospedado_vm_oracle and det.banco_online_ativo_e_apontado)
             )
 
-            if det.deploy_online_ok and tem_bd_online_ativo:
+            deploy_considerado_ok = bool(
+                det.deploy_online_ok
+                or (
+                    p_dep.tratar_antibot_ou_403_como_aviso
+                    and det.deploy_url
+                    and (det.deploy_protegido_antibot_host or det.deploy_status_http in (401, 403))
+                )
+            )
+
+            if deploy_considerado_ok and tem_bd_online_ativo:
                 nota = 4.8 if det.deploy_tempo_ms < 2500 else 4.4
-            elif det.deploy_online_ok and not tem_bd_online_ativo:
+            elif deploy_considerado_ok and not tem_bd_online_ativo:
                 # Deploy funcional, mas NÃO existe BD online ou o sistema não aponta para ele -> ABATE DO 2.4!
                 nota = 2.2
             elif det.deploy_url:
@@ -3483,10 +3553,15 @@ def avaliar_revisao_pos_banca_backend(
     observacao_professor: str,
     avaliador: str,
     novo_status_liberacao: str | None = None,
+    agendar_nova_apresentacao: bool = False,
+    nova_apresentacao_data: str = "",
+    nova_apresentacao_horario: str = "",
+    nova_apresentacao_sala: str = "",
+    nova_apresentacao_motivo: str = "",
 ) -> AvaliacaoGrupoModel:
     """
     Registra a decisão do Professor Titular sobre os arquivos recebidos em revisados/.
-    Quando aceito=True, libera a alteração do status do trabalho entre os 3 possíveis.
+    Suporta aceite (liberando/atualizando status), negação e agendamento opcional de Nova Apresentação.
     """
     pasta_rev, pasta_grupo, meta, ordem = resolver_ou_criar_pasta_revisados(
         grupo_id, criar_se_ausente=False
@@ -3533,10 +3608,37 @@ def avaliar_revisao_pos_banca_backend(
             ind.resultado = novo_status_liberacao  # type: ignore[assignment]
         av.atualizado_em = agora
         status_aplicado_hist = novo_status_liberacao
+        if novo_status_liberacao == "Aprovado":
+            av.revisao_pos_banca.nova_apresentacao_agendada = False
     elif not aceito:
         av.revisao_pos_banca.status_trabalho_aplicado = None
+        if agendar_nova_apresentacao:
+            av.status_liberacao_manual = "Nova Chance (Data Futura)"
+            av.status_liberacao_nota = "Nova Chance (Data Futura)"
+            for ind in av.integrantes_notas:
+                ind.resultado = "Nova Chance (Data Futura)"  # type: ignore[assignment]
+            status_aplicado_hist = "Nova Chance (Data Futura)"
+
+    if agendar_nova_apresentacao:
+        av.revisao_pos_banca.nova_apresentacao_agendada = True
+        av.revisao_pos_banca.nova_apresentacao_data = nova_apresentacao_data.strip()
+        av.revisao_pos_banca.nova_apresentacao_horario = nova_apresentacao_horario.strip()
+        av.revisao_pos_banca.nova_apresentacao_sala = nova_apresentacao_sala.strip()
+        av.revisao_pos_banca.nova_apresentacao_motivo = (
+            nova_apresentacao_motivo.strip() or observacao_professor.strip()
+        )
+        av.revisao_pos_banca.nova_apresentacao_agendada_por = avaliador.strip() or av.avaliador
+        av.revisao_pos_banca.nova_apresentacao_agendada_em = agora
 
     msg_obs = observacao_professor.strip()
+    if agendar_nova_apresentacao and nova_apresentacao_data.strip():
+        det_ag = f"Nova Apresentação agendada para {nova_apresentacao_data.strip()}"
+        if nova_apresentacao_horario.strip():
+            det_ag += f" ({nova_apresentacao_horario.strip()})"
+        if nova_apresentacao_sala.strip():
+            det_ag += f" • Sala: {nova_apresentacao_sala.strip()}"
+        msg_obs = f"{msg_obs}\n{det_ag}".strip() if msg_obs else det_ag
+
     if msg_obs:
         ultimo = av.historico_pendencias[-1] if av.historico_pendencias else None
         if not (
@@ -3560,6 +3662,293 @@ def avaliar_revisao_pos_banca_backend(
     salvas[grupo_id] = av.model_dump()
     salvar_avaliacoes_salvas(salvas)
     return av
+
+
+def agendar_nova_apresentacao_backend(
+    grupo_id: str,
+    ativo: bool,
+    nova_apresentacao_data: str = "",
+    nova_apresentacao_horario: str = "",
+    nova_apresentacao_sala: str = "",
+    nova_apresentacao_motivo: str = "",
+    autor: str = "Prof. Titular",
+) -> AvaliacaoGrupoModel:
+    """Agenda, atualiza ou cancela uma Nova Apresentação (reapresentação pós-banca) para o grupo."""
+    info = obter_meta_e_ordem_grupo(grupo_id)
+    if not info:
+        raise ValueError(f"Grupo '{grupo_id}' não encontrado no cronograma oficial.")
+    meta, ordem = info
+
+    salvas = ler_avaliacoes_salvas()
+    registro = salvas.get(grupo_id)
+    av: AvaliacaoGrupoModel | None = None
+    if registro:
+        try:
+            av = AvaliacaoGrupoModel(**registro)
+        except Exception:
+            av = None
+
+    if av is None:
+        pasta_grp, _, _ = resolver_ou_criar_pasta_grupo(grupo_id, criar_se_ausente=False)
+        av = auditar_grupo_individual(
+            meta,
+            pasta_grp if pasta_grp and _pasta_possui_arquivos_reais(pasta_grp) else None,
+            ordem_apresentacao=ordem,
+        )
+
+    agora = datetime.now().isoformat(timespec="seconds")
+    av.revisao_pos_banca.nova_apresentacao_agendada = bool(ativo)
+    if ativo:
+        av.revisao_pos_banca.nova_apresentacao_data = nova_apresentacao_data.strip()
+        av.revisao_pos_banca.nova_apresentacao_horario = nova_apresentacao_horario.strip()
+        av.revisao_pos_banca.nova_apresentacao_sala = nova_apresentacao_sala.strip()
+        av.revisao_pos_banca.nova_apresentacao_motivo = nova_apresentacao_motivo.strip()
+        av.revisao_pos_banca.nova_apresentacao_agendada_por = autor.strip() or av.avaliador
+        av.revisao_pos_banca.nova_apresentacao_agendada_em = agora
+        av.status_liberacao_manual = "Nova Chance (Data Futura)"
+        av.status_liberacao_nota = "Nova Chance (Data Futura)"
+        for ind in av.integrantes_notas:
+            ind.resultado = "Nova Chance (Data Futura)"  # type: ignore[assignment]
+        msg_hist = f"Nova Apresentação agendada para {nova_apresentacao_data.strip() or 'data a definir'}"
+        if nova_apresentacao_horario.strip():
+            msg_hist += f" • {nova_apresentacao_horario.strip()}"
+        if nova_apresentacao_sala.strip():
+            msg_hist += f" • Sala: {nova_apresentacao_sala.strip()}"
+        if nova_apresentacao_motivo.strip():
+            msg_hist += f" — Motivo: {nova_apresentacao_motivo.strip()}"
+        av.historico_pendencias.append(
+            RegistroHistoricoPendenciaModel(
+                id=uuid.uuid4().hex[:10],
+                data_hora=agora,
+                autor=autor.strip() or av.avaliador,
+                origem="revisados",
+                mensagem=msg_hist,
+                status_aplicado="Nova Chance (Data Futura)",
+                pendencias_cumpridas=False,
+            )
+        )
+    else:
+        av.revisao_pos_banca.nova_apresentacao_data = ""
+        av.revisao_pos_banca.nova_apresentacao_horario = ""
+        av.revisao_pos_banca.nova_apresentacao_sala = ""
+        av.revisao_pos_banca.nova_apresentacao_motivo = ""
+
+    av.revisao_pos_banca.atualizado_em = agora
+    av.atualizado_em = agora
+    salvas[grupo_id] = av.model_dump()
+    salvar_avaliacoes_salvas(salvas)
+    return av
+
+
+def _classificar_papel_arquivo_revisado(nome_arquivo: str) -> str:
+    """Agrupa arquivos por papel para que um arquivo em revisados/ substitua seu equivalente original na análise."""
+    low = (nome_arquivo or "").lower()
+    if low == "links.txt" or low.endswith("links.txt"):
+        return "LINKS_TXT"
+    if low.endswith(".sql"):
+        return "BD_SQL"
+    if low.endswith(".zip"):
+        return "SISTEMA_ZIP"
+    if low.endswith(".docx"):
+        return "TCC_DOCX"
+    if low.endswith(".pptx"):
+        return "SLIDES_PPTX"
+    if low.endswith(".pdf"):
+        if any(k in low for k in ("apresenta", "slide", "pitch")):
+            return "SLIDES_PDF"
+        return "TCC_PDF"
+    return f"OUTRO:{low}"
+
+
+def analisar_revisados_para_reapresentacao_backend(
+    grupo_id: str,
+    criticas_primeira_banca: list[str] | None = None,
+    pendencias_texto: str = "",
+    pareceres_primeira_banca: list[str] | None = None,
+) -> tuple[AvaliacaoGrupoModel, AnaliseReapresentacaoModel]:
+    """
+    Executa o motor de auditoria sobre os arquivos da subpasta revisados/ (combinados com
+    os arquivos originais que não precisaram ser reenviados) e confronta o resultado
+    contra as críticas, itens insuficientes e pareceres da 1ª banca.
+    """
+    pasta_rev, pasta_grupo, meta, ordem = resolver_ou_criar_pasta_revisados(
+        grupo_id, criar_se_ausente=False
+    )
+    if not meta:
+        raise ValueError(f"Grupo '{grupo_id}' não encontrado no cronograma oficial.")
+
+    nomes_rev = _listar_arquivos_reais_dir(pasta_rev)
+    if not nomes_rev or not pasta_rev:
+        raise ValueError(
+            "Nenhum arquivo revisado encontrado em 'revisados/'. Envie os arquivos corrigidos antes de executar o confronto."
+        )
+
+    salvas = ler_avaliacoes_salvas()
+    registro = salvas.get(grupo_id)
+    av: AvaliacaoGrupoModel | None = None
+    if registro:
+        try:
+            av = AvaliacaoGrupoModel(**registro)
+        except Exception:
+            av = None
+
+    if av is None:
+        pasta_orig_ativa = pasta_grupo if pasta_grupo and _pasta_possui_arquivos_reais(pasta_grupo) else None
+        av = auditar_grupo_individual(meta, pasta_orig_ativa, ordem_apresentacao=ordem)
+
+    # Montar diretório temporário mesclando originais + sobreposição pelos arquivos de revisados/
+    papeis_revisados = {_classificar_papel_arquivo_revisado(n) for n in nomes_rev}
+    with tempfile.TemporaryDirectory(prefix="psof3_reap_") as tmp_dir:
+        pasta_tmp = Path(tmp_dir)
+        if pasta_grupo and pasta_grupo.exists():
+            for arq in pasta_grupo.iterdir():
+                if not arq.is_file() or arq.name.startswith(".") or arq.name.lower() == "thumbs.db":
+                    continue
+                if _classificar_papel_arquivo_revisado(arq.name) in papeis_revisados:
+                    continue
+                shutil.copy2(arq, pasta_tmp / arq.name)
+
+        for nome_r in nomes_rev:
+            src_r = pasta_rev / nome_r
+            if src_r.is_file():
+                shutil.copy2(src_r, pasta_tmp / nome_r)
+
+        av_rev = auditar_grupo_individual(meta, pasta_tmp, ordem_apresentacao=ordem)
+
+    # Mapear rubricas antigas vs novas dos revisados (Pilares 1, 2 e 3.3)
+    mapa_ant = {r.codigo: r for r in av.rubricas}
+    mapa_nov = {r.codigo: r for r in av_rev.rubricas}
+    confronto: list[ItemConfrontoRevisadoModel] = []
+
+    texto_criticas_concat = " ".join(
+        [
+            pendencias_texto or "",
+            *(criticas_primeira_banca or []),
+            *(pareceres_primeira_banca or []),
+            *(av.itens_insuficientes_grupo or []),
+        ]
+    ).lower()
+
+    for cod in ("1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "2.1", "2.2", "2.3", "2.4", "2.5", "3.3"):
+        r_ant = mapa_ant.get(cod)
+        r_nov = mapa_nov.get(cod)
+        if not r_ant or not r_nov:
+            continue
+
+        foi_critica_direta = (
+            r_ant.nivel == "Insuficiente"
+            or cod in texto_criticas_concat
+            or (r_ant.peso_max > 0 and (r_ant.nota / r_ant.peso_max) < 0.80)
+            or (r_nov.nota > r_ant.nota + 0.05)
+        )
+        if not foi_critica_direta:
+            continue
+
+        melhoria = r_nov.nota - r_ant.nota
+        if r_nov.nivel != "Insuficiente" and (r_nov.nota >= r_ant.nota + 0.15 or (r_nov.peso_max > 0 and r_nov.nota / r_nov.peso_max >= 0.85)):
+            situacao = "resolvido"
+        elif r_nov.nivel != "Insuficiente" and melhoria >= -0.05:
+            situacao = "parcial"
+        else:
+            situacao = "pendente"
+
+        critica_txt = (
+            f"1ª Banca: {r_ant.nivel} ({r_ant.nota:.2f}/{r_ant.peso_max:.1f} pts) — {r_ant.justificativa_ia or 'Critério sinalizado para melhoria'}"
+        )
+        ev_rev_txt = (
+            f"Nos revisados: {r_nov.nivel} ({r_nov.nota:.2f}/{r_nov.peso_max:.1f} pts). "
+            f"{r_nov.justificativa_ia or ''}"
+        ).strip()
+
+        confronto.append(
+            ItemConfrontoRevisadoModel(
+                criterio=f"{cod} {r_ant.titulo}",
+                pilar=r_ant.pilar,
+                critica_primeira_banca=critica_txt,
+                situacao_revisados=situacao,  # type: ignore[arg-type]
+                evidencia_revisados=ev_rev_txt,
+                nota_anterior=round(r_ant.nota, 2),
+                nota_sugerida_revisados=round(r_nov.nota, 2),
+                peso_max=round(r_ant.peso_max, 2),
+            )
+        )
+
+    # Acrescentar verificação explícita de pontos críticos textuais da 1ª banca (ABNT, BD/localStorage, Deploy)
+    det_rev = av_rev.auditoria_tecnica
+    if any(k in texto_criticas_concat for k in ("localstorage", "json", "banco", "persist", "tabela", "sql")):
+        bd_ok = bool(det_rev.banco_exclusivo_nuvem and not det_rev.usa_localstorage_indevido)
+        bd_parc = bool(det_rev.banco_online_ativo_e_apontado and not det_rev.inviabiliza_finalizacao_persistencia)
+        confronto.append(
+            ItemConfrontoRevisadoModel(
+                criterio="Auditoria Persistência & Banco Online",
+                pilar=2,
+                critica_primeira_banca="Crítica da 1ª banca sobre persistência em banco de dados / localStorage / script SQL.",
+                situacao_revisados="resolvido" if bd_ok else ("parcial" if bd_parc else "pendente"),
+                evidencia_revisados=(
+                    f"Tabelas online: {det_rev.tabelas_sql_presentes_online_qtd}/{det_rev.sql_tabelas_qtd} • "
+                    f"Ciclo CRUD: {det_rev.tabelas_ciclo_completo_qtd}/{det_rev.sql_tabelas_qtd} • "
+                    f"localStorage indevido: {'Não' if not det_rev.usa_localstorage_indevido else 'Sim'} • "
+                    f"JSON local: {'Não' if not det_rev.usa_arquivos_json_locais_no_servidor else 'Sim'}."
+                ),
+                nota_anterior=round(mapa_ant["2.3"].nota, 2) if "2.3" in mapa_ant else 0.0,
+                nota_sugerida_revisados=round(mapa_nov["2.3"].nota, 2) if "2.3" in mapa_nov else 0.0,
+                peso_max=10.0,
+            )
+        )
+
+    if any(k in texto_criticas_concat for k in ("abnt", "monografia", "capitulo", "capítulo", "seç", "formata", "margem", "fonte")):
+        secoes_ok = sum(1 for v in det_rev.secoes_abnt_detectadas.values() if v)
+        tot_sec = max(1, len(det_rev.secoes_abnt_detectadas))
+        abnt_ok = secoes_ok == tot_sec and det_rev.abnt_score_pct >= 80.0
+        abnt_parc = secoes_ok >= max(1, tot_sec - 2) and det_rev.abnt_score_pct >= 60.0
+        confronto.append(
+            ItemConfrontoRevisadoModel(
+                criterio="Auditoria Monografia & Normas ABNT",
+                pilar=1,
+                critica_primeira_banca="Crítica da 1ª banca sobre capítulos faltantes ou formatação ABNT da monografia.",
+                situacao_revisados="resolvido" if abnt_ok else ("parcial" if abnt_parc else "pendente"),
+                evidencia_revisados=(
+                    f"Seções ABNT presentes: {secoes_ok}/{tot_sec} • "
+                    f"Score formatação ABNT: {det_rev.abnt_score_pct:.0f}% • "
+                    f"Faltantes: {', '.join(det_rev.secoes_abnt_faltantes) or 'Nenhuma'}."
+                ),
+                nota_anterior=round(mapa_ant["1.1"].nota, 2) if "1.1" in mapa_ant else 0.0,
+                nota_sugerida_revisados=round(mapa_nov["1.1"].nota, 2) if "1.1" in mapa_nov else 0.0,
+                peso_max=8.0,
+            )
+        )
+
+    resolvidos = sum(1 for c in confronto if c.situacao_revisados == "resolvido")
+    parciais = sum(1 for c in confronto if c.situacao_revisados == "parcial")
+    pendentes = sum(1 for c in confronto if c.situacao_revisados == "pendente")
+
+    agora = datetime.now().isoformat(timespec="seconds")
+    resumo = (
+        f"Confronto concluído sobre {len(nomes_rev)} arquivo(s) em revisados/: "
+        f"{resolvidos} critério(s) resolvido(s), {parciais} parcialmente atendido(s) e {pendentes} ainda pendente(s). "
+        f"Evolução técnica sugerida: P1 {av.p1_total:.2f} → {av_rev.p1_total:.2f} pts | P2 {av.p2_total:.2f} → {av_rev.p2_total:.2f} pts."
+    )
+
+    analise = AnaliseReapresentacaoModel(
+        analisado_em=agora,
+        arquivos_revisados_analisados=nomes_rev,
+        resumo_geral=resumo,
+        itens_resolvidos_qtd=resolvidos,
+        itens_parciais_qtd=parciais,
+        itens_pendentes_qtd=pendentes,
+        p1_anterior=round(av.p1_total, 2),
+        p1_revisados=round(av_rev.p1_total, 2),
+        p2_anterior=round(av.p2_total, 2),
+        p2_revisados=round(av_rev.p2_total, 2),
+        confronto_itens=confronto,
+        rubricas_revisadas_sugeridas=av_rev.rubricas,
+    )
+
+    av.analise_reapresentacao = analise
+    av.atualizado_em = agora
+    salvas[grupo_id] = av.model_dump()
+    salvar_avaliacoes_salvas(salvas)
+    return av, analise
 
 
 def registrar_pendencia_e_status_backend(

@@ -12,9 +12,12 @@ import {
 } from './firebase';
 import type {
   AdiamentoDataFutura,
+  AnaliseReapresentacao,
+  AuditoriaParametrosConfigDoc,
   AvaliacaoGrupo,
   AvaliacaoProfessorIndividual,
   BancaConsolidada,
+  HistoricoBancaSnapshot,
   RascunhoAvaliacaoFirestore,
   RegistroHistoricoPendencia,
   ResultadoFinalTipo,
@@ -1193,4 +1196,159 @@ export function formatarDataPrevistaBr(valor?: string | null): string {
     return `${m[3]}/${m[2]}/${m[1]}`;
   }
   return limpo;
+}
+
+/**
+ * Arquiva o snapshot imutável da banca atual em historico_bancas e abre uma nova sessão
+ * ao vivo de Reapresentação (2ª Banca), preservando todo o histórico para consulta e transparência.
+ */
+export async function iniciarReapresentacaoBancaFirestore(
+  grupo: AvaliacaoGrupo,
+  sessaoAnterior: SessaoBancaAoVivo | null,
+  consolidadaAnterior: BancaConsolidada | null,
+  titular: User,
+): Promise<{ ok: boolean; mensagem: string }> {
+  try {
+    const agora = new Date().toISOString();
+    const rodadaAnterior = Number(sessaoAnterior?.rodada_banca || 1);
+    const historicoAtual: HistoricoBancaSnapshot[] = [
+      ...(sessaoAnterior?.historico_bancas || grupo.historico_bancas || []),
+    ];
+
+    const pareceresAnt =
+      consolidadaAnterior?.pareceres_professores && consolidadaAnterior.pareceres_professores.length > 0
+        ? consolidadaAnterior.pareceres_professores
+        : Object.values(consolidadaAnterior?.avaliacoes_individuais || {}).map((av) => ({
+            professor_nome: av.professor_nome,
+            parecer: av.parecer_tecnico,
+            atualizado_em: av.atualizado_em,
+          }));
+
+    const snapshot: HistoricoBancaSnapshot = {
+      numero_banca: rodadaAnterior,
+      tipo: rodadaAnterior === 1 ? 'primeira_banca' : 'reapresentacao',
+      data_realizacao:
+        sessaoAnterior?.encerrado_em ||
+        sessaoAnterior?.iniciado_em ||
+        grupo.data_banca,
+      duracao_formatada: sessaoAnterior?.duracao_formatada || '—',
+      avaliadores: obterNomesAvaliadoresBanca(sessaoAnterior, consolidadaAnterior, grupo),
+      media_final: Number(
+        consolidadaAnterior?.media_final ??
+          sessaoAnterior?.media_final_consolidada ??
+          grupo.media_nota_final_grupo ??
+          0,
+      ),
+      p1_total: Number(consolidadaAnterior?.media_p1 ?? grupo.p1_total ?? 0),
+      p2_total: Number(consolidadaAnterior?.media_p2 ?? grupo.p2_total ?? 0),
+      p3_total: Number(consolidadaAnterior?.media_p3 ?? grupo.p3_grupo_base ?? 0),
+      p4_total: Number(consolidadaAnterior?.media_p4 ?? 0),
+      status_liberacao:
+        sessaoAnterior?.status_liberacao_final ??
+        consolidadaAnterior?.status_liberacao_final ??
+        grupo.status_liberacao_nota,
+      pareceres: pareceresAnt,
+      pendencias_descricao:
+        sessaoAnterior?.pendencias_descricao ||
+        (grupo.itens_insuficientes_grupo || []).join('\n'),
+    };
+
+    const jaSalvo = historicoAtual.some((h) => h.numero_banca === snapshot.numero_banca);
+    if (!jaSalvo) {
+      historicoAtual.push(snapshot);
+    }
+
+    // Reabrir status concluido nas avaliações individuais para nova votação da 2ª banca
+    const colRef = collection(db, COLECAO_AVALIACOES_PROFESSORES);
+    const snapAvs = await getDocs(query(colRef, where('grupo_id', '==', grupo.id)));
+    const promessasReabrir: Promise<void>[] = [];
+    snapAvs.forEach((d) => {
+      promessasReabrir.push(
+        setDoc(
+          doc(db, COLECAO_AVALIACOES_PROFESSORES, d.id),
+          { concluido: false, atualizado_em: agora },
+          { merge: true },
+        ),
+      );
+    });
+    if (promessasReabrir.length > 0) {
+      await Promise.all(promessasReabrir);
+    }
+
+    const nomeTitular = titular.displayName || titular.email?.split('@')[0] || 'Prof. Titular';
+    await setDoc(
+      doc(db, COLECAO_SESSOES_BANCA, grupo.id),
+      {
+        grupo_id: grupo.id,
+        turma: grupo.turma,
+        projeto: grupo.projeto,
+        status: 'em_andamento',
+        titular_uid: titular.uid,
+        titular_nome: nomeTitular,
+        titular_email: titular.email || '',
+        iniciado_em: agora,
+        encerrado_em: null,
+        duracao_segundos: 0,
+        duracao_formatada: '00:00',
+        avaliadores_presentes: [nomeTitular],
+        avaliacoes_concluidas: [],
+        rodada_banca: rodadaAnterior + 1,
+        em_reapresentacao: true,
+        historico_bancas: historicoAtual,
+        atualizado_em: agora,
+      },
+      { merge: true },
+    );
+
+    return {
+      ok: true,
+      mensagem: `Reapresentação (Banca #${rodadaAnterior + 1}) iniciada! O histórico da Banca #${rodadaAnterior} foi preservado.`,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      mensagem: formatarErroFirestore(err, 'iniciar sessão de reapresentação da banca'),
+    };
+  }
+}
+
+/**
+ * Espelha a análise comparativa de revisados (reapresentação) na sessão do Firestore.
+ */
+export async function sincronizarAnaliseReapresentacaoFirestore(
+  grupoId: string,
+  analise: AnaliseReapresentacao,
+): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, COLECAO_SESSOES_BANCA, grupoId),
+      {
+        analise_reapresentacao: analise,
+        atualizado_em: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+  } catch {
+    // Fallback silencioso: backend já persistiu em avaliacoes.json
+  }
+}
+
+/**
+ * Espelha os parâmetros globais da auditoria na coleção psof3_config/auditoria_parametros (backup nuvem).
+ */
+export async function salvarParametrosAuditoriaFirestore(
+  docConfig: AuditoriaParametrosConfigDoc,
+): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'psof3_config', 'auditoria_parametros'),
+      {
+        ...docConfig,
+        atualizado_em: docConfig.atualizado_em || new Date().toISOString(),
+      },
+      { merge: true },
+    );
+  } catch {
+    // Fallback silencioso: backend já persistiu em backend/data/auditoria_parametros.json
+  }
 }

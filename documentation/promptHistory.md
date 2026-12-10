@@ -1130,3 +1130,35 @@ atualize no github e na nossa vm, mude a versão para 1.1.0
    - Definir `PERMITIR_SIMULACAO_ALUNO_TITULAR=false` no `.env` do servidor (efeito imediato) e alterar `HABILITAR_MODO_SIMULACAO_ALUNO = false` em `StudentLandingPage.tsx`.
 4. **Validação:**
    - Novo teste unitário `test_simulacao_aluno_temporaria_exclusiva_titular` e suíte completa (`21 passed` em `pytest`), `oxlint` (0 erros) e `vite build`.
+
+---
+
+## Sessão 49 — Evolução Integrada: Visão Individual do Aluno, Lista Sem Scroll, 5 Botões em Linha, Ciclo de Revisados/Reapresentação, Ficha sem Repetições e Parâmetros da Auditoria (10/12/2026)
+
+### Prompt 49 (10/12/2026 - 14:13)
+```text
+/agente-orquestrador /grill-me /goal na visão do aluno quero que ele possa ver o card do seu grupo, mas ao clicar em expandir aparece somente a sua nota individual e não a dos outros integrantes do grupo.
+na coluna ordem de apresentação (conforme a imagem) tente exibir todos os cards sem usar barra de rolagem, visto que temos bastante espaço para baixo. na coluna da direita onde aparece a banca selecionada faça os 5 botões aparecer em uma só linha, no Gerenciar Entrega / Arquivos deixe o número de arquivos inseridos igual esta no Arquivos Revisados.
+. nossos tccs podem ter os status "Aguardando", "Entregue", "Apresentado" (depois que muda para apresentado, tem as parciais Aprovado, Nota Retida, Nova Apresentação, deve ter um segundo shape "Aguardando Arquivos Revisados", "Arquivos Revisados Recebidos", "Arquivos Revisados Aceitos", "Arquivo Revisados Negados". Faça também o fluxo para aceite dos arquivos revisados e agendamento de nova apresentação. na area da direita exiba tambem as considerações sobre os arquivos revisados recebidos. deve haver tambem dentro de abrir ficha msep & arquição (alias vamos melhorar esse nome) a opção de reapresentação, analisando os arquivos revisados enviados e confrontando com as criticas da primeira banca realizada. la na pagina do aluno devem ficar claras essas informações sobre as revisões e sobre as novas bancas.
+analise o conteudo da tela Ficha Msep & arguição, algumas coisa parecem repetidas, estude como melhorar isso.
+vamos tratar também de cada parte da auditoria, quero construir uma tela de configuração de parametros e valores, parecida com a que foi construida no projeto sqleditor para corrigir as avaliações. tivemos muitos falso negativos. então quero poder estruturar melhor isso, desenvolva a ideia e alinhe comigo possibilidades
+```
+
+### Decisões Consolidadas (/grill-me) e Implementação Completa:
+1. **Visão Estritamente Individual do Aluno (`StudentLandingPage.tsx`):**
+   - No Card Compacto do grupo do aluno (quando liberado) e no placar P1–P4 + Nota Final + tabela dentro do Modal Expandir, o aluno visualiza **exclusivamente seus próprios valores individuais** (`Sua Nota Liberada` / `Sua Nota Final` / `Seu Desempenho Individual`), sem média coletiva nem notas dos colegas.
+   - Exibição transparente no Portal do Aluno do 2º shape de revisão pós-banca, considerações do professor sobre os arquivos revisados, banner de **Nova Apresentação Agendada** (data, horário, sala e motivo) e histórico de bancas anteriores.
+2. **Layout `Auditoria & Bancas` (`App.tsx` + `statusBanca.ts`):**
+   - Coluna esquerda **Ordem de Apresentação**: removida a limitação `max-h-[860px] overflow-y-auto`, exibindo todos os cards diretamente sem barra de rolagem interna, agora com o 2º shape de revisão e badge de nova apresentação agendada.
+   - Coluna direita: os 5 botões (`Entrega / Arquivos [N]`, `Arquivos Revisados [N]`, `Ficha de Avaliação`, `Ficha PDF`, `Dossiê PDF/MD`) alinhados em **uma única linha**, com contador circular numérico no botão `Entrega / Arquivos` igual ao `Arquivos Revisados`.
+   - Novo card dedicado na área da direita exibindo as **Considerações sobre os Arquivos Revisados Recebidos**, status oficial do ciclo pós-banca, agendamento de nova apresentação e atalhos rápidos.
+3. **Ciclo de Status (2 Shapes), Revisados, Agendamento e Modo Reapresentação (`models.py`, `tcc_auditor.py`, `main.py`, `ModalEntregaArquivos.tsx`, `bancaMultiAvaliador.ts`, `firestore.rules`):**
+   - Implementado o 2º shape oficial (`Aguardando Arquivos Revisados`, `Arquivos Revisados Recebidos`, `Arquivos Revisados Aceitos`, `Arquivos Revisados Negados`) de forma consistente em toda a aplicação (`frontend/src/utils/statusBanca.ts`).
+   - Fluxo completo de aceite/negação de revisados com agendamento de Nova Apresentação (`POST /api/bancas/{grupo_id}/reapresentacao/agendar` e extensão de `POST /api/bancas/{grupo_id}/revisados/avaliar`).
+   - Novo motor de confronto automático `POST /api/bancas/{grupo_id}/reapresentacao/analisar-revisados` que executa o auditor sobre os arquivos de `revisados/` combinados aos originais e confronta item a item contra as críticas da 1ª banca (`resolvido`, `parcial`, `pendente`, nota anterior → nota sugerida), com opção de aplicar sugestões e **Iniciar 2ª Banca (Reapresentação)** preservando o snapshot imutável da 1ª defesa em `historico_bancas`.
+4. **Reestruturação de `Ficha de Avaliação & Defesa` (`App.tsx`, `AgentHub.tsx`):**
+   - Renomeado botão para **`Ficha de Avaliação`** e aba/tela para **`Ficha de Avaliação & Defesa`**.
+   - Removidas as 5 duplicações (botões duplicados de Reset/Iniciar/Editar, banners redundantes, cabeçalho/média triplicados e blocos longos abertos), reorganizando em 3 sub-abas internas rápidas: **`Rubricas & Notas`** (com Síntese da Auditoria IA em acordeão recolhido por padrão), **`Sabatina 3.1`** e **`Reapresentação & Revisados`**.
+5. **Nova Tela `Parâmetros da Auditoria` (estilo `AdminGradingCriteriaView` do `SQLEditor`):**
+   - Criado `backend/app/auditoria_parametros.py` com 3 perfis de rigor (`Leve`, `Normal`, `Rigoroso`), 5 blocos configuráveis (Cortes MSEP, Entregas/Nomenclatura, Monografia/ABNT, Banco de Dados/Persistência + Whitelists de `localStorage` e Hosts/VMs confiáveis, Deploy/GitHub/Slides) integrados diretamente em `tcc_auditor.py`, com endpoints `GET/PUT/POST /api/auditoria/parametros` e backup em `psof3_config/auditoria_parametros`.
+   - Criado `frontend/src/components/ParametrosAuditoriaView.tsx` com seletor de 3 perfis, editor de chips de Whitelists, Simulador de Impacto em Tempo Real, Salvar/Recarregar/Restaurar Padrões e atalho para reauditar bancas pendentes.

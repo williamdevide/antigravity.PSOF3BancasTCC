@@ -40,6 +40,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Terminal,
   Users,
@@ -56,7 +57,9 @@ import { ModalEntregaArquivos } from './components/ModalEntregaArquivos';
 import { ModalGestaoDocentes } from './components/ModalGestaoDocentes';
 import { ModalReauditoria } from './components/ModalReauditoria';
 import { PainelBancaConsolidada } from './components/PainelBancaConsolidada';
+import { ParametrosAuditoriaView } from './components/ParametrosAuditoriaView';
 import { StudentLandingPage, type AlunoSimulacaoOpcao } from './components/StudentLandingPage';
+import { formatarDataCurtaBr, resolverShapeRevisaoPosBanca } from './utils/statusBanca';
 import { TelaAguardandoAutorizacao } from './components/TelaAguardandoAutorizacao';
 import { APP_VERSION } from './config/version';
 import { api } from './services/api';
@@ -116,6 +119,8 @@ import {
   limparTodosRascunhosGrupoFirestore,
   sincronizarAvaliacaoTccFirestore,
   escutarTodasAvaliacoesTccFirestore,
+  iniciarReapresentacaoBancaFirestore,
+  sincronizarAnaliseReapresentacaoFirestore,
   type DiffConsensoBanca,
 } from './services/bancaMultiAvaliador';
 import type {
@@ -353,6 +358,10 @@ export function App() {
   const [apenasEntregues, setApenasEntregues] = useState<boolean>(false);
   const [buscaGrupo, setBuscaGrupo] = useState<string>('');
   const [colunaEsquerdaRecolhida, setColunaEsquerdaRecolhida] = useState<boolean>(false);
+  const [subAbaFicha, setSubAbaFicha] = useState<'rubricas' | 'sabatina' | 'reapresentacao'>('rubricas');
+  const [sinteseIaAberta, setSinteseIaAberta] = useState<boolean>(false);
+  const [analisandoReapresentacao, setAnalisandoReapresentacao] = useState<boolean>(false);
+  const [iniciandoReapresentacao, setIniciandoReapresentacao] = useState<boolean>(false);
 
   // Estados de Autenticação Firebase & Avaliação Multi-Docente (2 Professores)
   const [usuarioAuth, setUsuarioAuth] = useState<User | null>(null);
@@ -2383,6 +2392,96 @@ export function App() {
     }
   };
 
+  const handleAnalisarRevisadosReapresentacao = async () => {
+    if (!grupoAtual) return;
+    setAnalisandoReapresentacao(true);
+    setAviso(null);
+    try {
+      const pareceres1a = pareceresAvaliadoresBanca
+        .map((p) => p.parecer)
+        .filter((t) => Boolean(t && t.trim()));
+      const pendTxt =
+        sessaoAtual?.pendencias_descricao ||
+        (grupoAtual.itens_insuficientes_grupo || []).join('\n');
+      const res = await api.analisarRevisadosReapresentacao(grupoAtual.id, {
+        criticas_primeira_banca: grupoAtual.itens_insuficientes_grupo || [],
+        pendencias_texto: pendTxt,
+        pareceres_primeira_banca: pareceres1a,
+      });
+      await sincronizarAnaliseReapresentacaoFirestore(grupoAtual.id, res.analise_reapresentacao);
+      await carregarTudo();
+      setAviso({ tipo: 'ok', texto: res.mensagem });
+    } catch (err) {
+      setAviso({
+        tipo: 'erro',
+        texto:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao analisar os arquivos revisados para reapresentação.',
+      });
+    } finally {
+      setAnalisandoReapresentacao(false);
+    }
+  };
+
+  const handleAplicarSugestoesRevisadosNaFicha = () => {
+    const analise = sessaoAtual?.analise_reapresentacao || grupoAtual?.analise_reapresentacao;
+    if (!analise?.rubricas_revisadas_sugeridas?.length) return;
+    if (!podeEditarFicha) {
+      setAviso({
+        tipo: 'erro',
+        texto: 'Inicie a Reapresentação (2ª Banca) ou abra o Modo Edição antes de aplicar as notas sugeridas.',
+      });
+      return;
+    }
+    const mapaRev = new Map(analise.rubricas_revisadas_sugeridas.map((r) => [r.codigo, r]));
+    setRubricasEdit((prev) =>
+      normalizarRubricasComNivel(
+        prev.map((r) => {
+          if (r.codigo === '3.1' || r.codigo === '3.2' || r.pilar === 4) return r;
+          const sug = mapaRev.get(r.codigo);
+          if (!sug) return r;
+          return {
+            ...r,
+            nota: sug.nota,
+            nivel: sug.nivel,
+            justificativa_ia: sug.justificativa_ia || r.justificativa_ia,
+            evidencias: sug.evidencias?.length ? sug.evidencias : r.evidencias,
+            editado_manualmente: true,
+          };
+        }),
+      ),
+    );
+    setSubAbaFicha('rubricas');
+    setAviso({
+      tipo: 'ok',
+      texto: 'Notas sugeridas a partir dos arquivos revisados aplicadas nas rubricas P1, P2 e 3.3! Revise e salve a ficha.',
+    });
+  };
+
+  const handleIniciarReapresentacaoBanca = async () => {
+    if (!grupoAtual || !usuarioAuth || !isProfessorTitular) return;
+    setIniciandoReapresentacao(true);
+    setAviso(null);
+    try {
+      const res = await iniciarReapresentacaoBancaFirestore(
+        grupoAtual,
+        sessaoAtual,
+        consolidadaAtual,
+        usuarioAuth,
+      );
+      if (res.ok) {
+        setModoEdicaoReaberto(false);
+        setSubAbaFicha('rubricas');
+        setAviso({ tipo: 'ok', texto: res.mensagem });
+      } else {
+        setAviso({ tipo: 'erro', texto: res.mensagem });
+      }
+    } finally {
+      setIniciandoReapresentacao(false);
+    }
+  };
+
   // Filtrar e ordenar as bancas primeiro por ordem de TURMA, depois de DATA e por último de HORÁRIO
   const bancasFiltradas = [...bancas]
     .filter((b) => {
@@ -2752,7 +2851,7 @@ export function App() {
                   }`}
                 >
                   <ClipboardCheck className="h-4 w-4" />
-                  Ficha MSEP & Arguição
+                  Ficha de Avaliação &amp; Defesa
                 </button>
                 <button
                   onClick={() => setAbaAtiva('consolidado')}
@@ -2764,6 +2863,17 @@ export function App() {
                 >
                   <FileSpreadsheet className="h-4 w-4" />
                   Consolidado Turmas
+                </button>
+                <button
+                  onClick={() => setAbaAtiva('parametros')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                    abaAtiva === 'parametros'
+                      ? 'bg-red-600 text-white'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Sliders className="h-4 w-4" />
+                  Parâmetros da Auditoria
                 </button>
                 <button
                   onClick={() => setAbaAtiva('regras')}
@@ -3288,7 +3398,7 @@ export function App() {
                         </button>
                       </div>
 
-                      <div className="max-h-[860px] space-y-2.5 overflow-y-auto pr-1">
+                      <div className="space-y-2.5 pr-1">
                         {bancasFiltradas.length === 0 ? (
                           <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
                             Nenhuma banca encontrada para os filtros selecionados.
@@ -3393,6 +3503,30 @@ export function App() {
                                         >
                                           {statusFinalApresentado}
                                         </span>
+                                        {(() => {
+                                          const revCard = sessaoB?.revisao_pos_banca || b.revisao_pos_banca;
+                                          const shapeRevLista = resolverShapeRevisaoPosBanca(
+                                            bancaJaRealizada,
+                                            statusFinalApresentado,
+                                            revCard,
+                                          );
+                                          return (
+                                            <>
+                                              {shapeRevLista.estado !== 'nenhum' && (
+                                                <span
+                                                  className={`mt-1 block w-fit ml-auto rounded-full border px-1.5 py-0.5 text-[9px] font-extrabold ${shapeRevLista.badgeClass}`}
+                                                >
+                                                  {shapeRevLista.rotuloCurto}
+                                                </span>
+                                              )}
+                                              {revCard?.nova_apresentacao_agendada && (
+                                                <span className="mt-1 block w-fit ml-auto rounded border border-red-300 bg-red-50 px-1.5 py-0.5 text-[9px] font-extrabold text-red-800">
+                                                  📅 Nova Banca: {formatarDataCurtaBr(revCard.nova_apresentacao_data)}
+                                                </span>
+                                              )}
+                                            </>
+                                          );
+                                        })()}
                                       </>
                                     ) : adiamentoCard ? (
                                       <>
@@ -3550,15 +3684,32 @@ export function App() {
                               <span className="text-xs font-semibold text-slate-600">
                                 Banca: {grupoAtual.data_banca} ({grupoAtual.horario})
                               </span>
-                              {bancaJaRealizadaAtual ? (
-                                <div className="flex items-center gap-1.5">
-                                  <span className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-900 shadow-2xs">
-                                    <Award className="h-3.5 w-3.5 text-purple-700" />
-                                    Apresentado
-                                  </span>
-                                  {badgeResultadoFinal(statusFinalGrupoAtual)}
-                                </div>
-                              ) : adiamentoAtual ? (
+                              {bancaJaRealizadaAtual ? (() => {
+                                const revAtualHeader =
+                                  sessaoAtual?.revisao_pos_banca || grupoAtual.revisao_pos_banca;
+                                const shapeRevHeader = resolverShapeRevisaoPosBanca(
+                                  bancaJaRealizadaAtual,
+                                  statusFinalGrupoAtual,
+                                  revAtualHeader,
+                                );
+                                return (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-900 shadow-2xs">
+                                      <Award className="h-3.5 w-3.5 text-purple-700" />
+                                      Apresentado
+                                    </span>
+                                    {badgeResultadoFinal(statusFinalGrupoAtual)}
+                                    {shapeRevHeader.estado !== 'nenhum' && (
+                                      <span
+                                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${shapeRevHeader.badgeClass}`}
+                                      >
+                                        <span className={`h-1.5 w-1.5 rounded-full ${shapeRevHeader.dotClass}`} />
+                                        {shapeRevHeader.rotulo}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })() : adiamentoAtual ? (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-bold text-white shadow-2xs">
                                   <CalendarClock className="h-3.5 w-3.5" />
                                   Não Apresentou • Data Futura (
@@ -3584,23 +3735,21 @@ export function App() {
                             </p>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="w-full flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
                             {isProfessorTitular && !bancaJaRealizadaAtual && (
                               <button
                                 type="button"
                                 onClick={() => setModalAdiamentoAberto(true)}
-                                className={`flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer ${
                                   adiamentoAtual
                                     ? 'border-red-600 bg-red-600 text-white hover:bg-red-700 shadow-2xs'
                                     : 'border-red-300 bg-white text-red-700 hover:bg-red-50'
                                 }`}
                                 title="Registrar ou gerenciar quando o grupo escolheu não apresentar na data agendada e ficar para data futura"
                               >
-                                <CalendarClock className="h-4 w-4" />
+                                <CalendarClock className="h-3.5 w-3.5" />
                                 <span>
-                                  {adiamentoAtual
-                                    ? 'Gerenciar Data Futura'
-                                    : 'Não Apresentou / Data Futura'}
+                                  {adiamentoAtual ? 'Data Futura' : 'Não Apresentou'}
                                 </span>
                               </button>
                             )}
@@ -3610,15 +3759,25 @@ export function App() {
                                 setAbaModalArquivos('originais');
                                 setModalArquivosAberto(true);
                               }}
-                              className="flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-800 transition hover:bg-red-100 cursor-pointer"
-                              title="Arrastar arquivos da entrega do grupo, visualizar salvos, excluir ou auditar"
+                              className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-2.5 py-1.5 text-[11px] font-bold text-red-800 transition hover:bg-red-100 cursor-pointer"
+                              title="Gerenciar entrega original do grupo, visualizar salvos, excluir ou auditar"
                             >
-                              <CloudUpload className="h-4 w-4 text-red-600" />
+                              <CloudUpload className="h-3.5 w-3.5 text-red-600" />
                               <span>
                                 {grupoAtual.entregue_na_pasta
-                                  ? 'Gerenciar Entrega / Arquivos'
-                                  : 'Enviar Entrega (Arquivos)'}
+                                  ? 'Entrega / Arquivos'
+                                  : 'Enviar Entrega'}
                               </span>
+                              {(() => {
+                                const qtdOrig = (grupoAtual.arquivos_entregues || []).filter(
+                                  (a) => a.encontrado,
+                                ).length;
+                                return qtdOrig > 0 ? (
+                                  <span className="rounded-full bg-red-600 px-1.5 py-0.5 font-mono text-[10px] font-black leading-none text-white">
+                                    {qtdOrig}
+                                  </span>
+                                ) : null;
+                              })()}
                             </button>
                             {bancaJaRealizadaAtual && (
                               <button
@@ -3627,10 +3786,10 @@ export function App() {
                                   setAbaModalArquivos('revisados');
                                   setModalArquivosAberto(true);
                                 }}
-                                className="flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 cursor-pointer"
+                                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-900 transition hover:bg-emerald-100 cursor-pointer"
                                 title="Enviar arquivos corrigidos na pasta revisados/ sem substituir os originais e validar aceite"
                               >
-                                <FileCheck2 className="h-4 w-4 text-emerald-700" />
+                                <FileCheck2 className="h-3.5 w-3.5 text-emerald-700" />
                                 <span>Arquivos Revisados</span>
                                 {(sessaoAtual?.revisao_pos_banca?.arquivos_qtd ??
                                   grupoAtual.revisao_pos_banca?.arquivos_qtd ??
@@ -3647,27 +3806,27 @@ export function App() {
                                 <button
                                   type="button"
                                   onClick={() => setAbaAtiva('ficha')}
-                                  className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+                                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-slate-800 cursor-pointer"
                                 >
-                                  <ClipboardCheck className="h-4 w-4 text-amber-400" />
-                                  Abrir Ficha MSEP & Arguição
+                                  <ClipboardCheck className="h-3.5 w-3.5 text-amber-400" />
+                                  Ficha de Avaliação
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void handleExportarFichaPdf(grupoAtual.id)}
                                   disabled={exportandoPdf}
-                                  className="flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+                                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                                 >
-                                  <Download className="h-4 w-4" />
+                                  <Download className="h-3.5 w-3.5" />
                                   Ficha PDF
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void handleExportarDossie(grupoAtual.id)}
                                   disabled={exportandoDossie}
-                                  className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                                  className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
                                 >
-                                  <FileText className="h-4 w-4 text-indigo-600" />
+                                  <FileText className="h-3.5 w-3.5 text-indigo-600" />
                                   Dossiê PDF/MD
                                 </button>
                               </>
@@ -4316,6 +4475,126 @@ export function App() {
                                 </div>
                               </div>
                             )}
+
+                            {/* Bloco de Considerações sobre Arquivos Revisados Recebidos & Agendamento de Nova Apresentação */}
+                            {bancaJaRealizadaAtual && (() => {
+                              const revDir =
+                                sessaoAtual?.revisao_pos_banca || grupoAtual.revisao_pos_banca;
+                              const shapeRevDir = resolverShapeRevisaoPosBanca(
+                                bancaJaRealizadaAtual,
+                                statusFinalGrupoAtual,
+                                revDir,
+                              );
+                              if (
+                                shapeRevDir.estado === 'nenhum' &&
+                                !revDir?.observacao_professor &&
+                                !revDir?.nova_apresentacao_agendada
+                              ) {
+                                return null;
+                              }
+                              return (
+                                <div className="rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50/50 via-white to-slate-50 p-5 shadow-xs space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <FileCheck2 className="h-5 w-5 text-emerald-700" />
+                                      <h3 className="text-sm font-extrabold uppercase tracking-wide text-slate-900">
+                                        Arquivos Revisados &amp; Ciclo Pós-Banca
+                                      </h3>
+                                      {shapeRevDir.estado !== 'nenhum' && (
+                                        <span
+                                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${shapeRevDir.badgeClass}`}
+                                        >
+                                          <span className={`h-1.5 w-1.5 rounded-full ${shapeRevDir.dotClass}`} />
+                                          {shapeRevDir.rotulo}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setAbaModalArquivos('revisados');
+                                          setModalArquivosAberto(true);
+                                        }}
+                                        className="cursor-pointer rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                                      >
+                                        Validar / Agendar Nova Banca
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setAbaAtiva('ficha');
+                                          setSubAbaFicha('reapresentacao');
+                                        }}
+                                        className="cursor-pointer rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+                                      >
+                                        Confrontar Revisados &amp; Reapresentação
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {revDir?.arquivos_nomes && revDir.arquivos_nomes.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                      <span className="font-bold text-slate-600">
+                                        Arquivos recebidos ({revDir.arquivos_qtd}):
+                                      </span>
+                                      {revDir.arquivos_nomes.map((nm) => (
+                                        <span
+                                          key={nm}
+                                          className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800"
+                                        >
+                                          {nm}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
+                                    <span className="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                      Considerações sobre os Arquivos Revisados Recebidos
+                                    </span>
+                                    <p className="mt-1 whitespace-pre-line leading-relaxed text-slate-800">
+                                      {revDir?.observacao_professor?.trim()
+                                        ? revDir.observacao_professor
+                                        : shapeRevDir.estado === 'aguardando_revisados'
+                                        ? 'Aguardando o envio dos arquivos corrigidos pelo grupo.'
+                                        : 'Nenhuma consideração registrada ainda. Clique em "Validar / Agendar Nova Banca" para emitir o parecer.'}
+                                    </p>
+                                    {revDir?.avaliado_por && revDir?.avaliado_em && (
+                                      <p className="mt-1.5 text-[10px] font-semibold text-slate-500">
+                                        Registrado por {revDir.avaliado_por} em{' '}
+                                        {new Date(revDir.avaliado_em).toLocaleString('pt-BR')}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  {revDir?.nova_apresentacao_agendada && (
+                                    <div className="rounded-xl border-2 border-red-300 bg-red-50/80 p-3.5 text-xs text-red-950">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="inline-flex items-center gap-1.5 font-extrabold uppercase text-red-900">
+                                          <CalendarClock className="h-4 w-4 text-red-600" />
+                                          Nova Apresentação Agendada
+                                        </span>
+                                        <span className="rounded-full bg-red-600 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                                          {formatarDataCurtaBr(revDir.nova_apresentacao_data)}
+                                          {revDir.nova_apresentacao_horario
+                                            ? ` • ${revDir.nova_apresentacao_horario}`
+                                            : ''}
+                                          {revDir.nova_apresentacao_sala
+                                            ? ` • Sala ${revDir.nova_apresentacao_sala}`
+                                            : ''}
+                                        </span>
+                                      </div>
+                                      {revDir.nova_apresentacao_motivo && (
+                                        <p className="mt-1.5 text-xs text-red-900">
+                                          <strong>Motivo / Escopo:</strong> {revDir.nova_apresentacao_motivo}
+                                        </p>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                             {/* Blocos Rápidos e Diretos: Deploy Online, Banco de Dados em Nuvem e Repositório GitHub */}
                             <div className="grid gap-3 sm:grid-cols-3">
@@ -5755,22 +6034,10 @@ export function App() {
                       <FileText className="h-4 w-4 text-indigo-600" />
                       Baixar Dossiê (.PDF / .MD)
                     </button>
-                    {isProfessorTitular && (
-                      <button
-                        type="button"
-                        onClick={() => void handleResetarBanca()}
-                        disabled={salvandoFicha}
-                        className="flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-700 shadow-2xs transition hover:bg-red-100 hover:border-red-400 disabled:opacity-50 cursor-pointer"
-                        title="Excluir as avaliações dos professores, zerar médias e reiniciar a banca deste grupo"
-                      >
-                        <RotateCcw className="h-4 w-4 text-red-600" />
-                        Resetar / Excluir Banca
-                      </button>
-                    )}
                   </div>
                 </div>
 
-                {/* PAINEL DE CONSOLIDAÇÃO DA BANCA (2 PROFESSORES SIMULTÂNEOS - FIRESTORE) */}
+                {/* PAINEL ÚNICO DE CONSOLIDAÇÃO E CONTROLE AO VIVO DA BANCA (SEM BOTÕES/BANNERS DUPLICADOS) */}
                 <PainelBancaConsolidada
                   banca={bancaConsolidada}
                   sessaoAoVivo={sessaoAoVivo}
@@ -5786,62 +6053,6 @@ export function App() {
                   modoEdicaoReaberto={modoEdicaoReaberto}
                   salvando={salvandoFicha}
                 />
-
-                {/* Banners Informativos de Bloqueio ou Edição Reaberta */}
-                {!podeEditarFicha && statusSessaoBancaAtual === 'aguardando_inicio' && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 shadow-xs">
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-200 text-amber-900 shrink-0">
-                        <Lock className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <p className="text-sm font-bold text-amber-900">
-                          Modo Somente Leitura — Banca Ainda Não Iniciada
-                        </p>
-                        <p className="text-xs text-amber-800">
-                          A atribuição e alteração de notas, rubricas e pareceres só é permitida após o início oficial da banca.
-                        </p>
-                      </div>
-                    </div>
-                    {isProfessorTitular && (
-                      <button
-                        type="button"
-                        onClick={() => void handleIniciarBanca()}
-                        disabled={salvandoFicha}
-                        className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold uppercase tracking-wider text-white shadow-md transition hover:bg-emerald-700"
-                      >
-                        <Play className="h-4 w-4 fill-white" />
-                        Iniciar Banca Agora
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {!podeEditarFicha && statusSessaoBancaAtual === 'concluida' && !modoEdicaoReaberto && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-indigo-200 bg-indigo-50/80 p-4 text-xs text-indigo-950 shadow-xs">
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-200 text-indigo-900 shrink-0">
-                        <CheckCircle2 className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <p className="text-sm font-bold text-indigo-950">
-                          Ata Oficial Consolidada &amp; Encerrada (Modo Somente Leitura)
-                        </p>
-                        <p className="text-xs text-indigo-800">
-                          Esta banca já foi apresentada e homologada. Para retificar qualquer critério ou parecer, clique no botão de edição.
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setModoEdicaoReaberto(true)}
-                      className="flex items-center gap-2 rounded-xl border border-indigo-300 bg-white px-4 py-2 text-xs font-bold text-indigo-900 shadow-xs transition hover:bg-indigo-100 cursor-pointer"
-                    >
-                      <Edit3 className="h-4 w-4 text-indigo-600" />
-                      Editar Minha Avaliação / Editar Banca
-                    </button>
-                  </div>
-                )}
 
                 {modoEdicaoReaberto && (
                   <div className="space-y-3 rounded-xl border-2 border-amber-400 bg-amber-100 p-4 text-xs text-amber-950 shadow-md">
@@ -5920,71 +6131,84 @@ export function App() {
                   </div>
                 )}
 
-                {/* Cabeçalho Visual Idêntico à Ficha SENAI */}
-                <div className="overflow-hidden rounded-2xl border-2 border-slate-900 bg-white shadow-sm">
-                  <div className="grid grid-cols-12 bg-slate-900 text-white">
-                    <div className="col-span-2 flex items-center justify-center bg-red-600 p-4 text-2xl font-black tracking-wider">
-                      SENAI
-                    </div>
-                    <div className="col-span-7 p-4">
-                      <p className="text-sm font-bold">Escola SENAI Ourinhos (Unidade 7.94)</p>
-                      <p className="text-[11px] font-bold text-amber-400">
-                        TECNOLOGIA DE INFORMAÇÃO E COMUNICAÇÃO | TÉCNICO EM DESENVOLVIMENTO DE
-                        SISTEMAS
-                      </p>
-                      <p className="text-xs font-semibold text-slate-200">
-                        MÓDULO ESPECÍFICO II: PROJETOS DE SOFTWARE III (PSOF3) — RUBRICAS MSEP
-                      </p>
-                    </div>
-                    <div className="col-span-3 flex flex-col items-center justify-center border-l border-slate-700 bg-white p-3 text-slate-900">
-                      <span className="text-[11px] font-bold uppercase text-slate-500">
-                        {bancaJaRealizadaAtual && !modoEdicaoReaberto
-                          ? 'Média Oficial Consolidada'
-                          : 'Média Calculada'}
-                      </span>
-                      <span className="text-2xl font-black text-red-600">
-                        {(bancaJaRealizadaAtual && !modoEdicaoReaberto
-                          ? mediaFinalGrupoAtual
-                          : integrantesEdit.reduce(
-                              (acc, ind) => acc + calcularStatusFinalAluno(ind).nf,
-                              0,
-                            ) / Math.max(1, integrantesEdit.length)
-                        ).toFixed(2)}{' '}
-                        pts
-                      </span>
-                      {bancaJaRealizadaAtual && !modoEdicaoReaberto && (
-                        <span className="mt-0.5 text-[10px] font-bold text-indigo-700">
-                          Notas soberanas da banca
+                {/* Sub-abas Rápidas Internas de Ficha de Avaliação & Defesa */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSubAbaFicha('rubricas')}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                        subAbaFicha === 'rubricas'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <ClipboardCheck className="h-3.5 w-3.5" />
+                      Rubricas &amp; Notas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubAbaFicha('sabatina')}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                        subAbaFicha === 'sabatina'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                      Sabatina 3.1 ({grupoAtual.perguntas_arguicao.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubAbaFicha('reapresentacao')}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                        subAbaFicha === 'reapresentacao'
+                          ? 'bg-red-600 text-white shadow-xs'
+                          : 'bg-red-50 text-red-800 hover:bg-red-100'
+                      }`}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Reapresentação &amp; Revisados
+                      {(sessaoAtual?.revisao_pos_banca?.arquivos_qtd ??
+                        grupoAtual.revisao_pos_banca?.arquivos_qtd ??
+                        0) > 0 && (
+                        <span className="rounded-full bg-white/25 px-1.5 py-0.5 font-mono text-[10px] font-black">
+                          {sessaoAtual?.revisao_pos_banca?.arquivos_qtd ??
+                            grupoAtual.revisao_pos_banca?.arquivos_qtd}
                         </span>
                       )}
-                    </div>
+                    </button>
                   </div>
 
-                  {/* Metadados da Banca */}
-                  <div className="grid gap-3 border-b border-slate-200 bg-slate-100 px-6 py-3 text-xs sm:grid-cols-3">
-                    <div>
-                      <strong>Projeto:</strong> {grupoAtual.projeto} ({grupoAtual.grupo})
-                    </div>
-                    <div>
-                      <strong>Turma:</strong> {grupoAtual.turma} • <strong>Data:</strong>{' '}
-                      {grupoAtual.data_banca} ({grupoAtual.horario})
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <strong>Avaliador:</strong>
-                      <input
-                        type="text"
-                        value={avaliadorEdit}
-                        disabled={!podeEditarFicha}
-                        onChange={(e) => setAvaliadorEdit(e.target.value)}
-                        className={`w-full rounded border px-2 py-0.5 text-xs font-semibold ${
-                          !podeEditarFicha
-                            ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
-                            : 'border-slate-300 bg-white text-slate-900'
-                        }`}
-                      />
-                    </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-bold text-slate-500">Avaliador:</span>
+                    <input
+                      type="text"
+                      value={avaliadorEdit}
+                      disabled={!podeEditarFicha}
+                      onChange={(e) => setAvaliadorEdit(e.target.value)}
+                      className={`w-48 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                        !podeEditarFicha
+                          ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                          : 'border-slate-300 bg-white text-slate-900'
+                      }`}
+                    />
+                    <span className="rounded-lg bg-red-50 px-2.5 py-1 font-mono text-xs font-black text-red-700 border border-red-200">
+                      {(bancaJaRealizadaAtual && !modoEdicaoReaberto
+                        ? mediaFinalGrupoAtual
+                        : integrantesEdit.reduce(
+                            (acc, ind) => acc + calcularStatusFinalAluno(ind).nf,
+                            0,
+                          ) / Math.max(1, integrantesEdit.length)
+                      ).toFixed(2)}{' '}
+                      pts
+                    </span>
                   </div>
+                </div>
 
+                {/* SUB-ABA 1: RUBRICAS & NOTAS (SEM CABEÇALHO TRIPLICADO E COM SÍNTESE IA RECOLHÍVEL) */}
+                {subAbaFicha === 'rubricas' && (
+                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
                   {/* Tabelas de Rubricas por Pilar (Pilares 1, 2 e 3) */}
                   <div className="space-y-6 p-6">
                     {[
@@ -6581,56 +6805,69 @@ export function App() {
                       </div>
                     </div>
 
-                    {/* Parecer Técnico e Observações Estruturadas (Sem cortes + Editável) */}
+                    {/* Parecer Técnico e Observações Estruturadas (Síntese IA em Acordeão Recolhido por Padrão) */}
                     <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                      <div>
-                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
-                          Parecer Técnico & Observações Estruturadas da Banca (Exibição Integral sem
-                          Cortes):
-                        </h4>
-                        {grupoAtual.parecer_estruturado &&
-                          grupoAtual.parecer_estruturado.length > 0 && (
-                            <div className="mt-3 space-y-3">
-                              {grupoAtual.parecer_estruturado.map((bloco, bIdx) => (
-                                <div
-                                  key={bIdx}
-                                  className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-2xs"
-                                >
-                                  <div className="flex items-start justify-between gap-2">
-                                    <p className="text-xs font-extrabold text-slate-900">{bloco.titulo}</p>
-                                    <span
-                                      className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${
-                                        bloco.status === 'conforme'
-                                          ? 'bg-emerald-100 text-emerald-800'
+                      {grupoAtual.parecer_estruturado &&
+                        grupoAtual.parecer_estruturado.length > 0 && (
+                          <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => setSinteseIaAberta((prev) => !prev)}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-xs font-extrabold uppercase tracking-wider text-slate-800 hover:bg-slate-50"
+                            >
+                              <span className="flex items-center gap-2">
+                                <Sparkles className="h-4 w-4 text-amber-500" />
+                                Ver Síntese da Auditoria Automática ({grupoAtual.parecer_estruturado.length} blocos)
+                              </span>
+                              {sinteseIaAberta ? (
+                                <ChevronUp className="h-4 w-4 text-slate-500" />
+                              ) : (
+                                <ChevronDown className="h-4 w-4 text-slate-500" />
+                              )}
+                            </button>
+                            {sinteseIaAberta && (
+                              <div className="space-y-3 border-t border-slate-200 bg-slate-50/50 p-3.5">
+                                {grupoAtual.parecer_estruturado.map((bloco, bIdx) => (
+                                  <div
+                                    key={bIdx}
+                                    className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-2xs"
+                                  >
+                                    <div className="flex items-start justify-between gap-2">
+                                      <p className="text-xs font-extrabold text-slate-900">{bloco.titulo}</p>
+                                      <span
+                                        className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${
+                                          bloco.status === 'conforme'
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : bloco.status === 'critico'
+                                            ? 'bg-red-100 text-red-800'
+                                            : 'bg-amber-100 text-amber-900'
+                                        }`}
+                                      >
+                                        {bloco.status === 'conforme'
+                                          ? 'Conforme'
                                           : bloco.status === 'critico'
-                                          ? 'bg-red-100 text-red-800'
-                                          : 'bg-amber-100 text-amber-900'
-                                      }`}
-                                    >
-                                      {bloco.status === 'conforme'
-                                        ? 'Conforme'
-                                        : bloco.status === 'critico'
-                                        ? 'Pendência'
-                                        : 'Atenção'}
-                                    </span>
+                                          ? 'Pendência'
+                                          : 'Atenção'}
+                                      </span>
+                                    </div>
+                                    <p className="mt-1 whitespace-normal break-words text-xs leading-relaxed text-slate-700">
+                                      {bloco.resumo}
+                                    </p>
+                                    {bloco.itens && bloco.itens.length > 0 && (
+                                      <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] text-slate-600">
+                                        {bloco.itens.map((it, i) => (
+                                          <li key={i} className="whitespace-normal break-words">
+                                            {it}
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    )}
                                   </div>
-                                  <p className="mt-1 whitespace-normal break-words text-xs leading-relaxed text-slate-700">
-                                    {bloco.resumo}
-                                  </p>
-                                  {bloco.itens && bloco.itens.length > 0 && (
-                                    <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] text-slate-600">
-                                      {bloco.itens.map((it, i) => (
-                                        <li key={i} className="whitespace-normal break-words">
-                                          {it}
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                      </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                       <div>
                         <div className="flex items-center justify-between">
@@ -6891,8 +7128,10 @@ export function App() {
                     </div>
                   </div>
                 </div>
+                )}
 
-                {/* Roteiro de Perguntas de Sabatina Técnica Focadas no Entendimento da Tecnologia */}
+                {/* SUB-ABA 2: SABATINA TÉCNICA INDIVIDUAL (RUBRICA 3.1) */}
+                {subAbaFicha === 'sabatina' && (
                 <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                     <div>
@@ -6945,6 +7184,272 @@ export function App() {
                     ))}
                   </div>
                 </div>
+                )}
+
+                {/* SUB-ABA 3: REAPRESENTAÇÃO & CONFRONTO DOS ARQUIVOS REVISADOS */}
+                {subAbaFicha === 'reapresentacao' && (() => {
+                  const revFicha =
+                    sessaoAtual?.revisao_pos_banca || grupoAtual.revisao_pos_banca;
+                  const shapeRevFicha = resolverShapeRevisaoPosBanca(
+                    bancaJaRealizadaAtual,
+                    statusFinalGrupoAtual,
+                    revFicha,
+                  );
+                  const analiseReap =
+                    sessaoAtual?.analise_reapresentacao || grupoAtual.analise_reapresentacao || null;
+                  const historicoBancas =
+                    sessaoAtual?.historico_bancas && sessaoAtual.historico_bancas.length > 0
+                      ? sessaoAtual.historico_bancas
+                      : grupoAtual.historico_bancas || [];
+
+                  return (
+                    <div className="space-y-5">
+                      {/* Cabeçalho de Ações de Reapresentação */}
+                      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-base font-extrabold text-slate-900">
+                                Reapresentação &amp; Confronto de Arquivos Revisados
+                              </h3>
+                              {shapeRevFicha.estado !== 'nenhum' && (
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold ${shapeRevFicha.badgeClass}`}
+                                >
+                                  <span className={`h-1.5 w-1.5 rounded-full ${shapeRevFicha.dotClass}`} />
+                                  {shapeRevFicha.rotulo}
+                                </span>
+                              )}
+                              {(sessaoAtual?.rodada_banca || 1) > 1 && (
+                                <span className="rounded-full bg-red-600 px-2.5 py-0.5 text-[10px] font-extrabold text-white">
+                                  Rodada #{sessaoAtual?.rodada_banca} (Reapresentação)
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 text-xs text-slate-600">
+                              Analise os arquivos enviados em <code>revisados/</code>, confronte automaticamente com as críticas da 1ª banca e inicie a 2ª Banca preservando o histórico completo.
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAbaModalArquivos('revisados');
+                                setModalArquivosAberto(true);
+                              }}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                            >
+                              <FileCheck2 className="h-4 w-4 text-emerald-700" />
+                              Gerenciar Revisados / Agendar
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={analisandoReapresentacao || !revFicha?.arquivos_qtd}
+                              onClick={() => void handleAnalisarRevisadosReapresentacao()}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`h-4 w-4 text-amber-400 ${analisandoReapresentacao ? 'animate-spin' : ''}`}
+                              />
+                              {analisandoReapresentacao
+                                ? 'Analisando Revisados...'
+                                : 'Analisar Revisados & Confrontar com 1ª Banca'}
+                            </button>
+
+                            {isProfessorTitular && bancaJaRealizadaAtual && (
+                              <button
+                                type="button"
+                                disabled={iniciandoReapresentacao}
+                                onClick={() => void handleIniciarReapresentacaoBanca()}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-red-700 disabled:opacity-50"
+                                title="Arquiva o snapshot da 1ª banca no histórico e inicia nova rodada ao vivo para reavaliação"
+                              >
+                                <Play className="h-4 w-4 fill-white" />
+                                {iniciandoReapresentacao
+                                  ? 'Iniciando...'
+                                  : 'Iniciar 2ª Banca (Reapresentação)'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Status dos Revisados e Agendamento */}
+                        <div className="grid gap-3 md:grid-cols-2 text-xs">
+                          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                            <span className="block text-[10px] font-extrabold uppercase text-slate-500">
+                              Considerações sobre Arquivos Revisados ({revFicha?.arquivos_qtd || 0} arquivo(s))
+                            </span>
+                            <p className="mt-1 whitespace-pre-line text-slate-800">
+                              {revFicha?.observacao_professor?.trim()
+                                ? revFicha.observacao_professor
+                                : 'Nenhuma consideração registrada ainda sobre os arquivos revisados.'}
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl border border-red-200 bg-red-50/50 p-3.5">
+                            <span className="block text-[10px] font-extrabold uppercase text-red-800">
+                              Agendamento de Nova Apresentação
+                            </span>
+                            {revFicha?.nova_apresentacao_agendada ? (
+                              <div className="mt-1 space-y-1 text-red-950">
+                                <p className="font-bold">
+                                  📅 {formatarDataCurtaBr(revFicha.nova_apresentacao_data)}
+                                  {revFicha.nova_apresentacao_horario
+                                    ? ` • ${revFicha.nova_apresentacao_horario}`
+                                    : ''}
+                                  {revFicha.nova_apresentacao_sala
+                                    ? ` • Sala ${revFicha.nova_apresentacao_sala}`
+                                    : ''}
+                                </p>
+                                {revFicha.nova_apresentacao_motivo && (
+                                  <p className="text-[11px]">{revFicha.nova_apresentacao_motivo}</p>
+                                )}
+                              </div>
+                            ) : (
+                              <p className="mt-1 text-slate-600">
+                                Nenhuma nova apresentação agendada no momento. Use &ldquo;Gerenciar Revisados / Agendar&rdquo;.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Quadro Comparativo: Crítica da 1ª Banca × Verificação nos Revisados */}
+                      {analiseReap ? (
+                        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                            <div>
+                              <h4 className="text-sm font-extrabold text-slate-900">
+                                Confronto Automático: Críticas da 1ª Banca × Arquivos Revisados
+                              </h4>
+                              <p className="mt-0.5 text-xs text-slate-600">{analiseReap.resumo_geral}</p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-extrabold text-emerald-800">
+                                ✅ {analiseReap.itens_resolvidos_qtd} Resolvido(s)
+                              </span>
+                              <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-900">
+                                ⚠️ {analiseReap.itens_parciais_qtd} Parcial(is)
+                              </span>
+                              <span className="rounded-full bg-red-100 px-2.5 py-1 text-[11px] font-extrabold text-red-800">
+                                ❌ {analiseReap.itens_pendentes_qtd} Pendente(s)
+                              </span>
+                              {podeEditarFicha && (
+                                <button
+                                  type="button"
+                                  onClick={handleAplicarSugestoesRevisadosNaFicha}
+                                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-700"
+                                >
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                  Aplicar Sugestões na Ficha
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="overflow-x-auto rounded-xl border border-slate-200">
+                            <table className="w-full text-left text-xs">
+                              <thead>
+                                <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase text-slate-600">
+                                  <th className="p-3">Critério</th>
+                                  <th className="p-3">Crítica / Estado na 1ª Banca</th>
+                                  <th className="p-3">Verificação nos Revisados</th>
+                                  <th className="p-3 text-center">Evolução</th>
+                                  <th className="p-3 text-center">Situação</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {analiseReap.confronto_itens.map((it, cIdx) => (
+                                  <tr key={`${it.criterio}-${cIdx}`} className="bg-white">
+                                    <td className="p-3 font-bold text-slate-900">{it.criterio}</td>
+                                    <td className="p-3 text-slate-700">{it.critica_primeira_banca}</td>
+                                    <td className="p-3 text-slate-700">{it.evidencia_revisados}</td>
+                                    <td className="p-3 text-center font-mono font-bold whitespace-nowrap">
+                                      <span className="text-slate-500">{it.nota_anterior.toFixed(2)}</span>
+                                      <span className="mx-1 text-slate-400">→</span>
+                                      <span
+                                        className={
+                                          it.nota_sugerida_revisados > it.nota_anterior
+                                            ? 'text-emerald-700'
+                                            : 'text-slate-900'
+                                        }
+                                      >
+                                        {it.nota_sugerida_revisados.toFixed(2)}
+                                      </span>
+                                      <span className="text-[10px] font-normal text-slate-400">
+                                        /{it.peso_max.toFixed(0)}
+                                      </span>
+                                    </td>
+                                    <td className="p-3 text-center">
+                                      <span
+                                        className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                                          it.situacao_revisados === 'resolvido'
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : it.situacao_revisados === 'parcial'
+                                            ? 'bg-amber-100 text-amber-900'
+                                            : 'bg-red-100 text-red-800'
+                                        }`}
+                                      >
+                                        {it.situacao_revisados}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+                          Envie os arquivos corrigidos na aba <strong>Arquivos Revisados</strong> e clique em{' '}
+                          <strong>Analisar Revisados &amp; Confrontar com 1ª Banca</strong> para gerar o quadro comparativo automático.
+                        </div>
+                      )}
+
+                      {/* Histórico de Bancas Anteriores */}
+                      {historicoBancas.length > 0 && (
+                        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+                          <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                            Histórico Preservado de Bancas Anteriores ({historicoBancas.length})
+                          </h4>
+                          <div className="space-y-3">
+                            {historicoBancas.map((hb) => (
+                              <div
+                                key={`hist-b-${hb.numero_banca}`}
+                                className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs space-y-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-extrabold text-slate-900">
+                                    {hb.numero_banca}ª Banca ({hb.tipo === 'primeira_banca' ? 'Defesa Original' : 'Reapresentação'}) —{' '}
+                                    {formatarDataCurtaBr(hb.data_realizacao)}
+                                  </span>
+                                  <span className="font-mono font-black text-slate-900">
+                                    Média: {hb.media_final.toFixed(2)} pts • {hb.status_liberacao}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-600">
+                                  P1: <strong>{hb.p1_total.toFixed(2)}</strong> • P2:{' '}
+                                  <strong>{hb.p2_total.toFixed(2)}</strong> • P3:{' '}
+                                  <strong>{hb.p3_total.toFixed(2)}</strong> • P4:{' '}
+                                  <strong>{hb.p4_total.toFixed(2)}</strong> • Avaliadores:{' '}
+                                  {hb.avaliadores.join(', ') || '—'}
+                                </p>
+                                {hb.pendencias_descricao && (
+                                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950 whitespace-pre-line">
+                                    <strong>Críticas / Pendências da {hb.numero_banca}ª Banca:</strong>{' '}
+                                    {hb.pendencias_descricao}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -7187,6 +7692,16 @@ export function App() {
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* =================================================================== */}
+            {/* ABA 4B: PARÂMETROS & CRITÉRIOS DA AUDITORIA (ESTILO SQLEDITOR)      */}
+            {/* =================================================================== */}
+            {abaAtiva === 'parametros' && (
+              <ParametrosAuditoriaView
+                isProfessorTitular={isProfessorTitular}
+                onAbrirReauditoriaPendentes={() => setModalReauditoriaAberto(true)}
+              />
             )}
 
             {/* =================================================================== */}

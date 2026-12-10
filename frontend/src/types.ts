@@ -323,6 +323,8 @@ export interface AvaliacaoGrupo {
   revisao_pos_banca?: RevisaoPosBanca;
   adiamento_data_futura?: AdiamentoDataFutura | null;
   historico_pendencias?: RegistroHistoricoPendencia[];
+  analise_reapresentacao?: AnaliseReapresentacao | null;
+  historico_bancas?: HistoricoBancaSnapshot[];
 
   parecer_tecnico: string;
   parecer_estruturado: BlocoParecerTecnico[];
@@ -436,6 +438,10 @@ export interface SessaoBancaAoVivo {
   revisao_pos_banca?: RevisaoPosBanca;
   adiamento_data_futura?: AdiamentoDataFutura | null;
   historico_pendencias?: RegistroHistoricoPendencia[];
+  historico_bancas?: HistoricoBancaSnapshot[];
+  analise_reapresentacao?: AnaliseReapresentacao | null;
+  rodada_banca?: number;
+  em_reapresentacao?: boolean;
   atualizado_em: string;
 }
 
@@ -493,7 +499,8 @@ export type StatusRevisaoPosBanca =
   | 'sem_revisao'
   | 'aguardando_validacao'
   | 'aceito'
-  | 'ajustes_pendentes';
+  | 'ajustes_pendentes'
+  | 'negado';
 
 export interface RevisaoPosBanca {
   status: StatusRevisaoPosBanca;
@@ -504,7 +511,129 @@ export interface RevisaoPosBanca {
   avaliado_por: string;
   avaliado_em: string | null;
   status_trabalho_aplicado?: ResultadoFinalTipo | null;
+  nova_apresentacao_agendada?: boolean;
+  nova_apresentacao_data?: string;
+  nova_apresentacao_horario?: string;
+  nova_apresentacao_sala?: string;
+  nova_apresentacao_motivo?: string;
+  nova_apresentacao_agendada_por?: string;
+  nova_apresentacao_agendada_em?: string | null;
   atualizado_em: string | null;
+}
+
+export interface ItemConfrontoRevisado {
+  criterio: string;
+  pilar: number;
+  critica_primeira_banca: string;
+  situacao_revisados: 'resolvido' | 'parcial' | 'pendente';
+  evidencia_revisados: string;
+  nota_anterior: number;
+  nota_sugerida_revisados: number;
+  peso_max: number;
+}
+
+export interface AnaliseReapresentacao {
+  analisado_em: string;
+  arquivos_revisados_analisados: string[];
+  resumo_geral: string;
+  itens_resolvidos_qtd: number;
+  itens_parciais_qtd: number;
+  itens_pendentes_qtd: number;
+  p1_anterior: number;
+  p1_revisados: number;
+  p2_anterior: number;
+  p2_revisados: number;
+  confronto_itens: ItemConfrontoRevisado[];
+  rubricas_revisadas_sugeridas: RubricaItemAvaliacao[];
+}
+
+export interface HistoricoBancaSnapshot {
+  numero_banca: number;
+  tipo: 'primeira_banca' | 'reapresentacao';
+  data_realizacao: string;
+  duracao_formatada: string;
+  avaliadores: string[];
+  media_final: number;
+  p1_total: number;
+  p2_total: number;
+  p3_total: number;
+  p4_total: number;
+  status_liberacao: string;
+  pareceres: { professor_nome: string; parecer: string; atualizado_em?: string }[];
+  pendencias_descricao: string;
+}
+
+export type NivelRigorAuditoria = 'leve' | 'normal' | 'rigoroso';
+
+export interface ParametrosCortesMsep {
+  nota_minima_aprovacao: number;
+  corte_insuficiente_pct: number;
+  corte_avancado_pct: number;
+  reter_por_item_insuficiente_p1_p3: boolean;
+}
+
+export interface ParametrosEntregasNomenclatura {
+  tolerar_sufixos_duplicados_pontuacao: boolean;
+  exigir_docx_alem_pdf: boolean;
+  exigir_pptx_alem_pdf: boolean;
+  exigir_links_txt: boolean;
+  desconto_nomenclatura_pct_1_1: number;
+}
+
+export interface ParametrosMonografiaAbnt {
+  min_secoes_abnt_nota_cheia: number;
+  peso_secoes_abnt_pct: number;
+  peso_formatacao_abnt_pct: number;
+  min_palavras_avancado: number;
+  min_palavras_pleno: number;
+  min_rfs_avancado: number;
+  min_rnfs_avancado: number;
+  penalizar_docx_somente_imagens: boolean;
+  desconto_docx_imagens_pct: number;
+}
+
+export interface ParametrosBancoPersistencia {
+  min_inserts_por_tabela_referencia: number;
+  tolerar_sql_sem_inserts_se_bd_online: boolean;
+  desconto_sql_zero_inserts: number;
+  desconto_tabela_sem_insert: number;
+  teto_desconto_parcial_inserts: number;
+  percentual_min_ciclo_crud: number;
+  penalizar_localstorage_moderado: boolean;
+  desconto_localstorage_base: number;
+  desconto_localstorage_por_chave: number;
+  desconto_localstorage_teto: number;
+  penalizar_json_local_servidor: boolean;
+  chaves_localstorage_whitelist: string[];
+  hosts_banco_confiaveis_whitelist: string[];
+}
+
+export interface ParametrosDeployGithubSlides {
+  tratar_antibot_ou_403_como_aviso: boolean;
+  min_commits_avancado: number;
+  min_commits_pleno: number;
+  min_slides_avancado: number;
+  penalizar_alerta_seguranca_backend: boolean;
+  desconto_alerta_seguranca_backend: number;
+}
+
+export interface PerfilAuditoriaConfig {
+  id: NivelRigorAuditoria;
+  nome: string;
+  descricao: string;
+  cortes_msep: ParametrosCortesMsep;
+  entregas_nomenclatura: ParametrosEntregasNomenclatura;
+  monografia_abnt: ParametrosMonografiaAbnt;
+  banco_persistencia: ParametrosBancoPersistencia;
+  deploy_github_slides: ParametrosDeployGithubSlides;
+}
+
+export interface AuditoriaParametrosConfigDoc {
+  versao: number;
+  perfil_ativo: NivelRigorAuditoria;
+  perfis: Record<NivelRigorAuditoria, PerfilAuditoriaConfig>;
+  atualizado_em: string | null;
+  atualizado_por: string;
 }
 
 export interface ListaArquivosRevisadosResponse {
