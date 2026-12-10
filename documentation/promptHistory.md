@@ -1092,4 +1092,21 @@ atualize no github e na nossa vm, mude a versão para 1.1.0
    - Frontend (`authPolicy.ts`, `firebase.ts`, `docentesAutorizados.ts`, `App.tsx`, `AuthModal.tsx`, `ModalGestaoDocentes.tsx`): criadas `EMAILS_PROFESSOR_TITULAR` e `isEmailProfessorTitular()` mantendo `EMAIL_PROFESSOR_TITULAR` para compatibilidade.
    - Testes atualizados (`backend/tests/test_backend.py` e `frontend/tests/calculoBanca.test.ts`), documentação (`directives/avaliador_bancas_tcc.md` e `promptHistory.md`), push no GitHub e deploy na VM Oracle Cloud.
 
+---
+
+## Sessão 47 — Correção da Race Condition de `GET /api/config` e Exibição do Card do Agente (`App.tsx`) (10/12/2026)
+
+### Prompt 47 (10/12/2026 - 11:01)
+```text
+/agente-orquestrador /grill-me /goal nas 2 contas do professor titular não esta exibindo o card com o agente e esta aparecendo no topo a mensagem: Autenticação de professor obrigatória.
+```
+
+### Causa Raiz & Correção Implementada:
+1. **Causa Raiz:** Em `frontend/src/App.tsx`, `useEffect(() => { void carregarTudo(); }, [])` disparava na montagem antes de `onAuthStateChanged` restaurar o usuário Firebase (`authPronto`), chamando `api.getConfig()` dentro do `Promise.all` sem Bearer Token. Como a Onda 1 protege `GET /api/config` com HTTP 401 (*fail-closed*), o `Promise.all` falhava integralmente antes de atualizar `agentesCatalogo` e mantinha a mensagem `"Autenticação de professor obrigatória."` no topo.
+2. **Solução em `frontend/src/App.tsx`:**
+   - Isolado `api.getConfig()` fora do `Promise.all` principal, executando-o somente quando `isDocenteAutorizadoAtual` é verdadeiro e com tratamento resiliente.
+   - Substituído o `useEffect` de montagem por efeito sincronizado com `[authPronto, usuarioAuth?.uid, isDocenteAutorizadoAtual]`, garantindo que `carregarTudo` só inicie após o Firebase restaurar a sessão e recarregue com o Bearer Token completo assim que o Titular ou Convidado estiver autenticado.
+   - Limpeza automática de avisos prévios de autenticação ao concluir a carga com sucesso.
+
+
 

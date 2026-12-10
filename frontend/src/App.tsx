@@ -432,21 +432,40 @@ export function App() {
   const [carregando, setCarregando] = useState<boolean>(true);
   const [horaAtual, setHoraAtual] = useState(() => new Date().toLocaleTimeString('pt-BR'));
 
-  const carregarTudo = async () => {
+  const isDocenteAutorizadoRef = useRef<boolean>(false);
+
+  const carregarTudo = async (incluirConfigDocente?: boolean) => {
+    const deveCarregarConfig =
+      typeof incluirConfigDocente === 'boolean'
+        ? incluirConfigDocente
+        : isDocenteAutorizadoRef.current;
     try {
-      const [agRes, bancasRes, cfgRes, stRes, regRes] = await Promise.all([
+      const [agRes, bancasRes, stRes, regRes] = await Promise.all([
         api.getAgents(),
         api.getBancas(),
-        api.getConfig(),
         api.getStatus(),
         api.getRegras(),
       ]);
       setAgentesCatalogo(agRes.agentes || []);
       setBancas(bancasRes.bancas || []);
-      setEnv(cfgRes);
       prevStatusEstadoRef.current = stRes.estado;
       setStatus(stRes);
       setRegrasOficiais(regRes);
+
+      if (deveCarregarConfig) {
+        try {
+          const cfgRes = await api.getConfig();
+          setEnv(cfgRes);
+        } catch {
+          // Ignorar falha pontual ao carregar .env protegido (token em renovação ou permissão pendente)
+        }
+      }
+
+      setAviso((prev) =>
+        prev?.tipo === 'erro' && prev.texto.toLowerCase().includes('autenticação')
+          ? null
+          : prev,
+      );
 
       const lista = bancasRes.bancas || [];
       const primeiroEntregue = lista.find((b) => b.entregue_na_pasta) || lista[0];
@@ -474,10 +493,6 @@ export function App() {
       // Ignorar falha momentânea ao atualizar bancas após login/aceite
     }
   };
-
-  useEffect(() => {
-    void carregarTudo();
-  }, []);
 
   const navegarPara = (destino: 'alunos' | 'professor') => {
     const alvoUrl = destino === 'professor' ? '/professor' : '/';
@@ -655,6 +670,7 @@ export function App() {
   const statusAcessoDocente = resolverStatusAcessoDocente(usuarioAuth, meuRegistroDocente);
   const isDocenteAutorizadoAtual =
     statusAcessoDocente === 'titular' || statusAcessoDocente === 'autorizado';
+  isDocenteAutorizadoRef.current = isDocenteAutorizadoAtual;
   const docentesPendentes = useMemo(
     () => listaDocentesAutorizados.filter((d) => d.status === 'pendente'),
     [listaDocentesAutorizados],
@@ -736,7 +752,18 @@ export function App() {
     return () => unsub();
   }, [usuarioAuth?.uid, isDocenteAutorizadoAtual]);
 
-  // Recarregar /api/bancas com Bearer token sempre que o estado de autenticação ou aceite de termos mudar
+  // Carrega catálogo, bancas e configurações apenas após o Firebase concluir a restauração de sessão (authPronto)
+  // e recarrega automaticamente quando o docente autorizado entra/sai, evitando HTTP 401 em /api/config.
+  const chaveCarregamentoRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authPronto) return;
+    const chaveAtual = `${usuarioAuth?.uid || 'anon'}|${isDocenteAutorizadoAtual ? 'doc' : 'nao_doc'}`;
+    if (chaveCarregamentoRef.current === chaveAtual) return;
+    chaveCarregamentoRef.current = chaveAtual;
+    void carregarTudo(isDocenteAutorizadoAtual);
+  }, [authPronto, usuarioAuth?.uid, isDocenteAutorizadoAtual]);
+
+  // Recarregar /api/bancas com Bearer token quando um aluno aceitar termos ou alterar vínculo de matrícula
   const chaveAuthBancas = `${usuarioAuth?.uid || 'anon'}|${
     isDocenteAutorizadoAtual ? 'doc' : 'est'
   }|${Boolean(alunoTermos?.termos_aceitos)}|${alunoTermos?.matricula || ''}`;
@@ -745,13 +772,16 @@ export function App() {
     if (!authPronto) return;
     if (ultimaChaveAuthBancasRef.current === null) {
       ultimaChaveAuthBancasRef.current = chaveAuthBancas;
-      if (!usuarioAuth) return;
-    } else if (ultimaChaveAuthBancasRef.current === chaveAuthBancas) {
+      return;
+    }
+    if (ultimaChaveAuthBancasRef.current === chaveAuthBancas) {
       return;
     }
     ultimaChaveAuthBancasRef.current = chaveAuthBancas;
-    void recarregarBancas();
-  }, [authPronto, chaveAuthBancas, usuarioAuth]);
+    if (!isDocenteAutorizadoAtual && usuarioAuth) {
+      void recarregarBancas();
+    }
+  }, [authPronto, chaveAuthBancas, isDocenteAutorizadoAtual, usuarioAuth]);
 
   const podeLerFirestoreBancas = Boolean(
     usuarioAuth && (isDocenteAutorizadoAtual || alunoTermos?.termos_aceitos),
