@@ -1184,3 +1184,21 @@ outra coisa, para todos os grupos que já enviaram arquivos revisados, considere
    - Criado helper `resolverRevisaoPosBancaMaisRecente` em `frontend/src/utils/statusBanca.ts` e sincronização automática em `App.tsx` para propagar o aceite ao Cloud Firestore (`psof3_sessoes_banca`) quando o Professor Titular acessar o sistema.
 3. **Validação:**
    - Novo teste unitário `test_aceitar_todos_revisados_em_lote_preservando_status_nota` em `backend/tests/test_backend.py` (`24/24` testes aprovados no `pytest`), `oxlint -D no-unused-vars` (0 erros) e `vite build`.
+
+---
+
+## Sessão 51 — Média do Grupo no Card/Expandir e Parciais Individuais Exclusivas em "Seu Desempenho Individual" (10/12/2026)
+
+### Prompt 51 (10/12/2026 - 16:40)
+```text
+/grill-me /goal quando puxar de um aluno só, no card do grupo aparece a média do grupo. depois no expandir deve aparecer a média do grupo com cada parcial obtida e na sequencia onde exibe seu desempenho individual e só ali exibir as parciais e média do aluno especifico
+```
+
+### Decisões Consolidadas (/grill-me) e Implementação:
+1. **Card Compacto do Grupo (`frontend/src/components/StudentLandingPage.tsx`):**
+   - Mantida a exibição da **Nota do Grupo Liberada** (`info.mediaFinal`) também quando o acesso é feito por um aluno específico (ou via modo de simulação discente), adicionando o subtexto orientativo `"Média do grupo • Expanda para ver sua nota individual"` no card compacto.
+2. **Modal Expandir (`frontend/src/components/StudentLandingPage.tsx`):**
+   - Removida a restrição exclusiva de docente nos 5 cards superiores do placar coletivo (`Pilar 1 • Doc`, `Pilar 2 • Sist`, `Pilar 3 • Banca`, `Pilar 4 • Sprints` e `Média do Grupo`), exibindo as parciais e a média do grupo no topo do modal expandido tanto para docentes quanto para alunos.
+   - Na sequência imediata, a tabela **`Seu Desempenho Individual`** exibe exclusivamente as parciais individuais (`P1 Doc`, `P2 Sist`, `P3 Banca`, `P4 Sprints`), a `Nota Final`, a `Situação` e o botão `Critérios MSEP` referentes apenas ao aluno autenticado/simulado.
+3. **Validação:**
+   - `oxlint -D no-unused-vars src/components/StudentLandingPage.tsx` (`0 errors`) e `npx vite build`.
