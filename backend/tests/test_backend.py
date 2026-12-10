@@ -1198,6 +1198,28 @@ def test_autenticacao_titular_e_convidados_autorizados_backend(monkeypatch):
     assert tok_t == "tok-titular"
     assert str(user_t["email"]).lower() == fb_svc.EMAIL_PROFESSOR_TITULAR
 
+    # 7. Titular secundário institucional (william.komel@docente.senai.br) segue a mesma regra
+    monkeypatch.setattr(
+        fb_svc.httpx,
+        "Client",
+        lambda timeout=10.0: FakeClient([{"email": "William.Komel@docente.senai.br", "emailVerified": False}]),
+    )
+    try:
+        fb_svc.validar_permissao_docente_backend("Bearer tok-titular2-unverified", exigir_titular=True)
+        raise AssertionError("Titular @docente.senai.br sem emailVerified deveria falhar com 403.")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+
+    monkeypatch.setattr(
+        fb_svc.httpx,
+        "Client",
+        lambda timeout=10.0: FakeClient([{"email": "william.komel@docente.senai.br", "emailVerified": True}]),
+    )
+    tok_t2, user_t2 = fb_svc.validar_permissao_docente_backend("Bearer tok-titular2", exigir_titular=True)
+    assert tok_t2 == "tok-titular2"
+    assert fb_svc.eh_email_professor_titular(user_t2["email"]) is True
+    assert client.put("/api/config", json=cfg_payload, headers={"Authorization": "Bearer tok-titular2"}).status_code == 200
+
 
 def test_escrita_atomica_e_autocura_avaliacoes_json_corrompido(tmp_path, monkeypatch):
     """

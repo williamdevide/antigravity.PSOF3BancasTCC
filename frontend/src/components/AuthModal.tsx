@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import {
-  EMAIL_PROFESSOR_TITULAR,
+  EMAILS_PROFESSOR_TITULAR,
   cadastrarComEmailSenha,
   isUsuarioProfessorTitular,
   loginComEmailSenha,
@@ -164,7 +164,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-[11px] text-slate-300">
             <div className="flex items-center gap-2 font-bold text-amber-300">
               <Crown className="h-3.5 w-3.5 shrink-0" />
-              <span>Professor Titular: {EMAIL_PROFESSOR_TITULAR}</span>
+              <span>Professor Titular: {EMAILS_PROFESSOR_TITULAR.join(' ou ')}</span>
             </div>
             <p className="leading-relaxed text-slate-400">
               Aceita <code>@gmail.com</code>, <code>@docente.senai.br</code> e e-mails

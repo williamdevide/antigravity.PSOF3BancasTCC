@@ -13,7 +13,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { EMAIL_PROFESSOR_TITULAR, type User } from '../services/firebase';
+import { EMAILS_PROFESSOR_TITULAR, isEmailProfessorTitular, type User } from '../services/firebase';
 import {
   atualizarStatusDocenteFirestore,
   autorizarDocenteFirestore,
@@ -45,7 +45,7 @@ export const ModalGestaoDocentes: React.FC<ModalGestaoDocentesProps> = ({
 
   const pendentes = docentes.filter((d) => d.status === 'pendente');
   const autorizados = docentes.filter(
-    (d) => d.status === 'autorizado' && d.email !== EMAIL_PROFESSOR_TITULAR,
+    (d) => d.status === 'autorizado' && !isEmailProfessorTitular(d.email),
   );
   const bloqueados = docentes.filter(
     (d) => d.status === 'recusado' || d.status === 'revogado',
@@ -287,7 +287,7 @@ export const ModalGestaoDocentes: React.FC<ModalGestaoDocentesProps> = ({
                       {titularUser.displayName || 'Prof. William Devidé Komel'}
                     </p>
                     <p className="font-mono text-[11px] text-slate-600">
-                      {EMAIL_PROFESSOR_TITULAR}
+                      {EMAILS_PROFESSOR_TITULAR.join(' • ')}
                     </p>
                   </div>
                 </div>

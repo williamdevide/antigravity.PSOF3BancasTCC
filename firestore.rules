@@ -129,12 +129,15 @@ service cloud.firestore {
         && request.auth.token.email.size() > 0;
     }
 
-    // 1. Professor Titular único: exige e-mail verificado e igual a williamdevide@gmail.com.
+    // 1. Professor Titular: exige e-mail verificado e pertencente às contas oficiais do Titular.
     function isProfessorTitular() {
       return isAuthenticatedWithEmail()
         && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true
-        && request.auth.token.email.lower() == 'williamdevide@gmail.com';
+        && request.auth.token.email.lower() in [
+          'williamdevide@gmail.com',
+          'william.komel@docente.senai.br'
+        ];
     }
 
     // 2. Professores Convidados Pré-Autorizados (não exige @docente.senai.br nem email_verified,
@@ -155,7 +158,10 @@ service cloud.firestore {
     //    Bloqueia o e-mail do Titular sem verificação para impedir elevação sem email_verified.
     function isApprovedInRegistry() {
       return isAuthenticatedWithEmail()
-        && request.auth.token.email.lower() != 'williamdevide@gmail.com'
+        && !(request.auth.token.email.lower() in [
+          'williamdevide@gmail.com',
+          'william.komel@docente.senai.br'
+        ])
         && exists(/databases/$(database)/documents/psof3_docentes_autorizados/$(request.auth.token.email.lower()))
         && get(/databases/$(database)/documents/psof3_docentes_autorizados/$(request.auth.token.email.lower())).data.status == 'autorizado';
     }

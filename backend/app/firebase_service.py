@@ -21,12 +21,23 @@ COLECAO_FIRESTORE = "psof3_avaliacoes_tcc"
 COLECAO_DOCENTES_AUTORIZADOS = "psof3_docentes_autorizados"
 COLECAO_ALUNOS_TERMOS = "psof3_alunos_termos"
 EMAIL_PROFESSOR_TITULAR = "williamdevide@gmail.com"
+EMAILS_PROFESSOR_TITULAR = frozenset(
+    {
+        "williamdevide@gmail.com",
+        "william.komel@docente.senai.br",
+    }
+)
 EMAILS_CONVIDADOS_PRE_AUTORIZADOS = frozenset(
     {
         "edivan.andrade2025@gmail.com",
         "joaopaulooliveiira@hotmail.com",
     }
 )
+
+
+def eh_email_professor_titular(email: str | None) -> bool:
+    """Retorna True se o e-mail informado pertence a uma das contas oficiais do Professor Titular."""
+    return str(email or "").strip().lower() in EMAILS_PROFESSOR_TITULAR
 
 
 def extrair_bearer_token(auth_header: str | None) -> str | None:
@@ -152,20 +163,22 @@ def validar_permissao_docente_backend(
     usuario = verificar_id_token_firebase(token)
     email = str(usuario.get("email") or "").strip().lower()
     email_verificado = bool(usuario.get("emailVerified"))
-    eh_titular = email == EMAIL_PROFESSOR_TITULAR and email_verificado
+    eh_conta_titular = eh_email_professor_titular(email)
+    eh_titular = eh_conta_titular and email_verificado
 
     if exigir_titular:
         if not eh_titular:
+            titulares_fmt = " ou ".join(sorted(EMAILS_PROFESSOR_TITULAR))
             raise HTTPException(
                 status_code=403,
-                detail=f"Ação exclusiva do Professor Titular ({EMAIL_PROFESSOR_TITULAR}).",
+                detail=f"Ação exclusiva do Professor Titular ({titulares_fmt}).",
             )
         return token, usuario
 
     if eh_titular:
         return token, usuario
 
-    if email == EMAIL_PROFESSOR_TITULAR and not email_verificado:
+    if eh_conta_titular and not email_verificado:
         raise HTTPException(
             status_code=403,
             detail="A conta do Professor Titular precisa estar com o e-mail verificado.",
@@ -244,7 +257,7 @@ def resolver_identidade_requisicao(auth_header: str | None) -> dict[str, Any]:
     uid = str(usuario.get("localId") or usuario.get("uid") or "").strip()
     email_verificado = bool(usuario.get("emailVerified"))
 
-    if email == EMAIL_PROFESSOR_TITULAR and email_verificado:
+    if eh_email_professor_titular(email) and email_verificado:
         return {
             "tipo": "titular",
             "email": email,
@@ -253,7 +266,7 @@ def resolver_identidade_requisicao(auth_header: str | None) -> dict[str, Any]:
             "termos_aceitos": True,
         }
 
-    if email != EMAIL_PROFESSOR_TITULAR and verificar_docente_autorizado_firestore(email, token):
+    if not eh_email_professor_titular(email) and verificar_docente_autorizado_firestore(email, token):
         return {
             "tipo": "docente",
             "email": email,

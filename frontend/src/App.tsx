@@ -64,6 +64,7 @@ import {
   auth,
   EMAIL_PROFESSOR_TITULAR,
   isEmailPreAutorizadoConvidado,
+  isEmailProfessorTitular,
   isUsuarioProfessorTitular,
   onAuthStateChanged,
   resolverStatusAcessoDocente,
@@ -649,7 +650,7 @@ export function App() {
     ? (!euJaEncerreiMinhaAvaliacao || modoEdicaoReaberto)
     : (statusSessaoBancaAtual === 'concluida' && modoEdicaoReaberto);
 
-  // Somente a conta oficial do Prof. Titular (williamdevide@gmail.com) possui poderes administrativos e aprovação
+  // Contas oficiais do Prof. Titular (williamdevide@gmail.com e william.komel@docente.senai.br) possuem poderes administrativos
   const isProfessorTitular = isUsuarioProfessorTitular(usuarioAuth);
   const statusAcessoDocente = resolverStatusAcessoDocente(usuarioAuth, meuRegistroDocente);
   const isDocenteAutorizadoAtual =
@@ -694,7 +695,7 @@ export function App() {
           !reg &&
           emailNorm &&
           !isEmailPreAutorizadoConvidado(emailNorm) &&
-          emailNorm !== EMAIL_PROFESSOR_TITULAR
+          !isEmailProfessorTitular(emailNorm)
         ) {
           if (solicitacaoRegistradaChaveRef.current !== chaveSolic) {
             solicitacaoRegistradaChaveRef.current = chaveSolic;

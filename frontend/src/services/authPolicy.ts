@@ -1,4 +1,8 @@
 export const EMAIL_PROFESSOR_TITULAR = 'williamdevide@gmail.com';
+export const EMAILS_PROFESSOR_TITULAR: readonly string[] = [
+  'williamdevide@gmail.com',
+  'william.komel@docente.senai.br',
+];
 export const DOMINIOS_RECOMENDADOS_DOCENTE = ['@gmail.com', '@docente.senai.br'] as const;
 export const EMAILS_CONVIDADOS_PRE_AUTORIZADOS: readonly string[] = [
   'edivan.andrade2025@gmail.com',
@@ -40,14 +44,22 @@ export function isEmailPreAutorizadoConvidado(email?: string | null): boolean {
 }
 
 /**
- * Garante que apenas o Professor Titular oficial (williamdevide@gmail.com, com e-mail verificado)
- * possua privilégios de gestão total, consolidação e aprovação de outros docentes.
+ * Indica se o e-mail pertence a uma das contas oficiais do Professor Titular.
+ */
+export function isEmailProfessorTitular(email?: string | null): boolean {
+  const limpo = normalizarEmailDocente(email);
+  return EMAILS_PROFESSOR_TITULAR.includes(limpo);
+}
+
+/**
+ * Garante que apenas as contas oficiais do Professor Titular (com e-mail verificado)
+ * possuam privilégios de gestão total, consolidação e aprovação de outros docentes.
  */
 export function isUsuarioProfessorTitular(
   user?: { email?: string | null; emailVerified?: boolean } | null,
 ): boolean {
   if (!user) return false;
-  return Boolean(user.emailVerified) && normalizarEmailDocente(user.email) === EMAIL_PROFESSOR_TITULAR;
+  return Boolean(user.emailVerified) && isEmailProfessorTitular(user.email);
 }
 
 /**
@@ -69,7 +81,7 @@ export function resolverStatusAcessoDocente(
     return 'titular';
   }
   // Proteção extra caso uma conta não verificada tente se passar pelo e-mail titular
-  if (email === EMAIL_PROFESSOR_TITULAR) {
+  if (isEmailProfessorTitular(email)) {
     return 'pendente';
   }
 

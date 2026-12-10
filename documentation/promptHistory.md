@@ -1075,3 +1075,21 @@ atualize no github e na nossa vm, mude a versão para 1.1.0
    - Commit e push sincronizados para `origin` (`master` e `main`) e `bancas_remote` (`master` e `main`).
    - Disparo do webhook A.C.O. (`POST https://147.15.2.73.sslip.io/api/webhooks/github/bancas`) e validação ao vivo da versão `1.1.0`, autenticação *fail-closed* (`GET /api/config` retornando HTTP 401 sem token) e sanitização LGPD em `GET /api/bancas`.
 
+---
+
+## Sessão 46 — Suporte a Dois E-mails de Professor Titular (`williamdevide@gmail.com` e `william.komel@docente.senai.br`) (10/12/2026)
+
+### Prompt 46 (10/12/2026 - 10:42)
+```text
+/agente-orquestrador /grill-me /goal permita que o login como professor titular seja executa por williamdevide@gmail.com ou por william.komel@docente.senai.br
+```
+
+### Decisões Consolidadas (/grill-me) e Alterações:
+1. **Regra Uniforme com `email_verified == true`:** Ambos os e-mails (`williamdevide@gmail.com` e `william.komel@docente.senai.br`) passam a operar como **Professor Titular** com poderes idênticos, exigindo `email_verified == true` em todas as camadas.
+2. **Camadas Atualizadas:**
+   - `firestore.rules`: `isProfessorTitular()` e `isApprovedInRegistry()` atualizados para validar ambas as contas com `email_verified == true`.
+   - Backend (`firebase_service.py` e `main.py`): criadas constante `EMAILS_PROFESSOR_TITULAR` e função `eh_email_professor_titular()`, aplicadas em `validar_permissao_docente_backend()`, `resolver_identidade_requisicao()` e rota de avaliação.
+   - Frontend (`authPolicy.ts`, `firebase.ts`, `docentesAutorizados.ts`, `App.tsx`, `AuthModal.tsx`, `ModalGestaoDocentes.tsx`): criadas `EMAILS_PROFESSOR_TITULAR` e `isEmailProfessorTitular()` mantendo `EMAIL_PROFESSOR_TITULAR` para compatibilidade.
+   - Testes atualizados (`backend/tests/test_backend.py` e `frontend/tests/calculoBanca.test.ts`), documentação (`directives/avaliador_bancas_tcc.md` e `promptHistory.md`), push no GitHub e deploy na VM Oracle Cloud.
+
+

@@ -12,8 +12,10 @@ import {
 import {
   CONVIDADOS_PRE_AUTORIZADOS_META,
   EMAIL_PROFESSOR_TITULAR,
+  EMAILS_PROFESSOR_TITULAR,
   isEmailFormatoValido,
   isEmailPreAutorizadoConvidado,
+  isEmailProfessorTitular,
   isUsuarioProfessorTitular,
   normalizarEmailDocente,
 } from './authPolicy';
@@ -180,6 +182,7 @@ export async function garantirSeedPreAutorizadosFirestore(titular: User): Promis
   if (!isUsuarioProfessorTitular(titular)) return;
   try {
     const agora = new Date().toISOString();
+    const emailTitular = normalizarEmailDocente(titular.email) || EMAIL_PROFESSOR_TITULAR;
     await Promise.all(
       CONVIDADOS_PRE_AUTORIZADOS_META.map(async ({ email, nome }) => {
         const docRef = doc(db, COLECAO_DOCENTES_AUTORIZADOS, email);
@@ -194,7 +197,7 @@ export async function garantirSeedPreAutorizadosFirestore(titular: User): Promis
             origem: 'pre_autorizado',
             solicitado_em: agora,
             autorizado_em: agora,
-            autorizado_por: EMAIL_PROFESSOR_TITULAR,
+            autorizado_por: emailTitular,
             ultimo_acesso_em: null,
             atualizado_em: agora,
           };
@@ -219,14 +222,14 @@ export async function autorizarDocenteFirestore(
   if (!isUsuarioProfessorTitular(titular)) {
     return {
       ok: false,
-      mensagem: `Apenas o Professor Titular (${EMAIL_PROFESSOR_TITULAR}) pode autorizar docentes.`,
+      mensagem: `Apenas o Professor Titular (${EMAILS_PROFESSOR_TITULAR.join(' ou ')}) pode autorizar docentes.`,
     };
   }
   const emailLimpo = normalizarEmailDocente(email);
   if (!isEmailFormatoValido(emailLimpo)) {
     return { ok: false, mensagem: 'Informe um e-mail válido para autorizar.' };
   }
-  if (emailLimpo === EMAIL_PROFESSOR_TITULAR) {
+  if (isEmailProfessorTitular(emailLimpo)) {
     return { ok: false, mensagem: 'O e-mail informado já é o do Professor Titular.' };
   }
 
@@ -235,6 +238,7 @@ export async function autorizarDocenteFirestore(
     const snap = await getDoc(docRef);
     const existente = snap.exists() ? (snap.data() as DocenteAutorizacaoRegistro) : null;
     const agora = new Date().toISOString();
+    const emailTitular = normalizarEmailDocente(titular.email) || EMAIL_PROFESSOR_TITULAR;
     const nomeFinal =
       nome.trim() || existente?.nome?.trim() || emailLimpo.split('@')[0] || 'Prof. Convidado';
 
@@ -247,7 +251,7 @@ export async function autorizarDocenteFirestore(
       origem: existente?.origem || origem,
       solicitado_em: existente?.solicitado_em || agora,
       autorizado_em: agora,
-      autorizado_por: EMAIL_PROFESSOR_TITULAR,
+      autorizado_por: emailTitular,
       ultimo_acesso_em: existente?.ultimo_acesso_em ?? null,
       atualizado_em: agora,
     };
@@ -273,17 +277,18 @@ export async function atualizarStatusDocenteFirestore(
   if (!isUsuarioProfessorTitular(titular)) {
     return {
       ok: false,
-      mensagem: `Apenas o Professor Titular (${EMAIL_PROFESSOR_TITULAR}) pode alterar autorizações.`,
+      mensagem: `Apenas o Professor Titular (${EMAILS_PROFESSOR_TITULAR.join(' ou ')}) pode alterar autorizações.`,
     };
   }
   const emailLimpo = normalizarEmailDocente(email);
-  if (!emailLimpo || emailLimpo === EMAIL_PROFESSOR_TITULAR) {
+  if (!emailLimpo || isEmailProfessorTitular(emailLimpo)) {
     return { ok: false, mensagem: 'Não é permitido alterar o status do Professor Titular.' };
   }
 
   try {
     const docRef = doc(db, COLECAO_DOCENTES_AUTORIZADOS, emailLimpo);
     const agora = new Date().toISOString();
+    const emailTitular = normalizarEmailDocente(titular.email) || EMAIL_PROFESSOR_TITULAR;
     const patch: Record<string, unknown> = {
       email: emailLimpo,
       status: novoStatus,
@@ -291,7 +296,7 @@ export async function atualizarStatusDocenteFirestore(
     };
     if (novoStatus === 'autorizado') {
       patch.autorizado_em = agora;
-      patch.autorizado_por = EMAIL_PROFESSOR_TITULAR;
+      patch.autorizado_por = emailTitular;
     }
     await setDoc(docRef, patch, { merge: true });
 
@@ -320,11 +325,11 @@ export async function excluirRegistroDocenteFirestore(
   if (!isUsuarioProfessorTitular(titular)) {
     return {
       ok: false,
-      mensagem: `Apenas o Professor Titular (${EMAIL_PROFESSOR_TITULAR}) pode excluir registros.`,
+      mensagem: `Apenas o Professor Titular (${EMAILS_PROFESSOR_TITULAR.join(' ou ')}) pode excluir registros.`,
     };
   }
   const emailLimpo = normalizarEmailDocente(email);
-  if (!emailLimpo || emailLimpo === EMAIL_PROFESSOR_TITULAR) {
+  if (!emailLimpo || isEmailProfessorTitular(emailLimpo)) {
     return { ok: false, mensagem: 'Registro do Titular não pode ser removido.' };
   }
 

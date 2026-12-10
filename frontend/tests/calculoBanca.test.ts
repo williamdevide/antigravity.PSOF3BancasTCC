@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {
   CONVIDADOS_PRE_AUTORIZADOS_META,
   EMAIL_PROFESSOR_TITULAR,
+  EMAILS_PROFESSOR_TITULAR,
   EMAILS_CONVIDADOS_PRE_AUTORIZADOS,
   isDocenteComAcessoLiberado,
   isEmailFormatoValido,
   isEmailPreAutorizadoConvidado,
+  isEmailProfessorTitular,
   isUsuarioProfessorTitular,
   resolverStatusAcessoDocente,
 } from '../src/services/authPolicy.ts';
@@ -480,10 +482,23 @@ function criarGrupoBase(): AvaliacaoGrupo {
   assert.equal(isEmailPreAutorizadoConvidado('joaopaulooliveiira@hotmail.com'), true);
   assert.equal(isEmailPreAutorizadoConvidado('outro@gmail.com'), false);
 
-  // Titular exclusivo: williamdevide@gmail.com verificado
+  // Titulares exclusivos: williamdevide@gmail.com e william.komel@docente.senai.br verificados
+  assert.deepEqual([...EMAILS_PROFESSOR_TITULAR], [
+    'williamdevide@gmail.com',
+    'william.komel@docente.senai.br',
+  ]);
+  assert.equal(isEmailProfessorTitular('William.Komel@DOCENTE.SENAI.BR'), true);
   assert.equal(
     isUsuarioProfessorTitular({ email: 'WilliamDevide@gmail.com', emailVerified: true }),
     true,
+  );
+  assert.equal(
+    isUsuarioProfessorTitular({ email: 'william.komel@docente.senai.br', emailVerified: true }),
+    true,
+  );
+  assert.equal(
+    isUsuarioProfessorTitular({ email: 'william.komel@docente.senai.br', emailVerified: false }),
+    false,
   );
   assert.equal(
     isUsuarioProfessorTitular({ email: 'williamdevide@gmail.com', emailVerified: false }),
@@ -496,6 +511,14 @@ function criarGrupoBase(): AvaliacaoGrupo {
   assert.equal(
     resolverStatusAcessoDocente({ email: 'williamdevide@gmail.com', emailVerified: true }, null),
     'titular',
+  );
+  assert.equal(
+    resolverStatusAcessoDocente({ email: 'william.komel@docente.senai.br', emailVerified: true }, null),
+    'titular',
+  );
+  assert.equal(
+    resolverStatusAcessoDocente({ email: 'william.komel@docente.senai.br', emailVerified: false }, null),
+    'pendente',
   );
   assert.equal(
     resolverStatusAcessoDocente({ email: 'williamdevide@gmail.com', emailVerified: false }, null),

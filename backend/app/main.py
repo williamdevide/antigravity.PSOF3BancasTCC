@@ -38,6 +38,7 @@ from .file_explorer import (
 )
 from .firebase_service import (
     EMAIL_PROFESSOR_TITULAR,
+    eh_email_professor_titular,
     listar_avaliacoes_firestore,
     normalizar_matricula,
     resolver_identidade_requisicao,
@@ -588,8 +589,8 @@ def salvar_avaliacao_grupo(
         for ind in alvo.integrantes_notas:
             ind.resultado = payload.status_liberacao_manual
 
-    pode_sync_titular = token is None or (
-        str((user_fb or {}).get("email", "")).strip().lower() == EMAIL_PROFESSOR_TITULAR
+    pode_sync_titular = token is None or eh_email_professor_titular(
+        str((user_fb or {}).get("email", ""))
     )
     if payload.sincronizar_firebase and pode_sync_titular:
         sincronizar_avaliacao_firestore(alvo, id_token=token)
