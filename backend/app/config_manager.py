@@ -12,10 +12,21 @@ import threading
 from typing import Any
 from dotenv import dotenv_values
 
+from .crypto_utils import criptografar_segredo, descriptografar_segredo
 from .models import ConfigEnvModel, ExecucaoHistorico
 
 
 _FILE_LOCK = threading.RLock()
+MASCARA_SEGREDO = "••••••••"
+CHAVES_ENV_CRIPTOGRAFADAS = ("GEMINI_API_KEY", "GITHUB_TOKEN")
+
+
+def _eh_valor_mascarado(valor: str | None) -> bool:
+    """Identifica se o valor recebido é apenas a máscara visual de segredo (nunca sobrescrever)."""
+    limpo = (valor or "").strip()
+    if not limpo:
+        return False
+    return limpo == MASCARA_SEGREDO or all(ch == "•" for ch in limpo)
 
 
 def _escrita_atomica_json(arq: Path, dados: Any) -> None:
@@ -110,14 +121,17 @@ def ler_env_bruto() -> dict[str, str]:
                 val_limpo.startswith("'") and val_limpo.endswith("'")
             ):
                 val_limpo = val_limpo[1:-1].strip()
+            if chave_limpa in CHAVES_ENV_CRIPTOGRAFADAS:
+                val_limpo = descriptografar_segredo(val_limpo)
             valores[chave_limpa] = val_limpo
     return valores
 
 
 def ler_env() -> ConfigEnvModel:
     valores = ler_env_bruto()
-    gh_token = valores.get("GITHUB_TOKEN", "")
+    gh_token = valores.get("GITHUB_TOKEN", "").strip()
     gh_preview = f"{gh_token[:7]}...{gh_token[-4:]}" if len(gh_token) > 12 else ("Configurado" if gh_token else "")
+    gem_key = valores.get("GEMINI_API_KEY", "").strip()
 
     return ConfigEnvModel(
         escola=valores.get("ESCOLA", "794 - ESCOLA SENAI OURINHOS"),
@@ -127,8 +141,10 @@ def ler_env() -> ConfigEnvModel:
         pasta_destino=valores.get("PASTA_DESTINO", "./downloads_relatorios"),
         github_token_configurado=bool(gh_token),
         github_token_preview=gh_preview,
-        gemini_api_key=valores.get("GEMINI_API_KEY", ""),
+        gemini_api_key=MASCARA_SEGREDO if gem_key else "",
+        gemini_api_key_configurada=bool(gem_key),
         gemini_model=valores.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        usar_gemini_iag=valores.get("USAR_GEMINI_IAG", "false").strip().lower() in ("true", "1", "yes"),
         firebase_project_id=valores.get("FIREBASE_projectId", valores.get("FIREBASE_PROJECT_ID", "")),
         firebase_api_key=valores.get("FIREBASE_API_KEY", ""),
         firebase_auth_domain=valores.get("FIREBASE_AUTHDOMAIN", ""),
@@ -139,7 +155,7 @@ def ler_env() -> ConfigEnvModel:
 
 
 def salvar_env(cfg: ConfigEnvModel, novo_github_token: str | None = None) -> None:
-    """Atualiza o arquivo .env preservando as chaves originais de Firebase/GitHub/Stitch."""
+    """Atualiza o arquivo .env preservando chaves existentes e criptografando segredos com Fernet."""
     arq_env = obter_raiz_projeto() / ".env"
     atuais = ler_env_bruto()
 
@@ -150,12 +166,20 @@ def salvar_env(cfg: ConfigEnvModel, novo_github_token: str | None = None) -> Non
     atuais["PASTA_DESTINO"] = cfg.pasta_destino
     atuais["FIREBASE_SYNC"] = "true" if cfg.firebase_sincronizacao_ativa else "false"
     atuais["AUDITAR_ONLINE"] = "true" if cfg.auditar_online_github_deploy else "false"
-    if cfg.gemini_api_key:
-        atuais["GEMINI_API_KEY"] = cfg.gemini_api_key
+    atuais["USAR_GEMINI_IAG"] = "true" if cfg.usar_gemini_iag else "false"
+
+    gem_in = (cfg.gemini_api_key or "").strip()
+    if gem_in and not _eh_valor_mascarado(gem_in):
+        atuais["GEMINI_API_KEY"] = gem_in
     if cfg.gemini_model:
         atuais["GEMINI_MODEL"] = cfg.gemini_model
-    if novo_github_token and novo_github_token.strip():
+    if novo_github_token and novo_github_token.strip() and not _eh_valor_mascarado(novo_github_token):
         atuais["GITHUB_TOKEN"] = novo_github_token.strip()
+
+    for chave_sec in CHAVES_ENV_CRIPTOGRAFADAS:
+        val_sec = atuais.get(chave_sec, "").strip()
+        if val_sec:
+            atuais[chave_sec] = criptografar_segredo(val_sec)
 
     linhas = [f"{k}={v}" for k, v in atuais.items()]
     arq_env.write_text("\n".join(linhas) + "\n", encoding="utf-8")

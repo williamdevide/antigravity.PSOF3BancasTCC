@@ -17,6 +17,8 @@ export interface ConfigEnv {
   firebase_storage_bucket: string;
   firebase_sincronizacao_ativa: boolean;
   auditar_online_github_deploy: boolean;
+  usar_gemini_iag?: boolean;
+  gemini_api_key_configurada?: boolean;
 }
 
 export interface RubricaItemAvaliacao {
@@ -597,6 +599,18 @@ export interface DocenteAutorizacaoRegistro {
   autorizado_por?: string | null;
   ultimo_acesso_em?: string | null;
   atualizado_em: string;
+}
+
+export interface RegistroTermosAluno {
+  uid: string;
+  email: string;
+  nome: string;
+  matricula: string;
+  termos_aceitos: boolean;
+  versao_termos: string;
+  aceito_em: string;
+  atualizado_em: string;
+  provedor: string;
 }
 
 

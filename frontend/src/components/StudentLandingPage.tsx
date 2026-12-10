@@ -10,20 +10,34 @@ import {
   ClipboardList,
   Clock,
   FileCheck2,
+  FileText,
   FolderOpen,
   GraduationCap,
   Lock,
+  LogIn,
+  LogOut,
   MapPin,
   Maximize2,
   MessageSquareText,
   Search,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
 import { APP_VERSION } from '../config/version';
+import {
+  alunoPertenceAoGrupo,
+  auth,
+  normalizarMatricula,
+  obterIntegrantePorMatricula,
+  signOut,
+  type RegistroTermosAluno,
+} from '../services/alunoAuth';
+import type { User } from '../services/firebase';
+import { ModalAcessoAluno } from './ModalAcessoAluno';
 import {
   calcularNivelMsep,
   formatarDataPrevistaBr,
@@ -46,6 +60,10 @@ interface StudentLandingPageProps {
   mapaSessoesBanca: Record<string, SessaoBancaAoVivo>;
   carregando: boolean;
   usuarioAutenticado: boolean;
+  usuarioAtual: User | null;
+  alunoTermos: RegistroTermosAluno | null;
+  onAlunoTermosAtualizado: (registro: RegistroTermosAluno | null) => void;
+  onRecarregarBancas: () => Promise<void> | void;
   onIrParaProfessor: () => void;
 }
 
@@ -304,6 +322,10 @@ export function StudentLandingPage({
   mapaSessoesBanca,
   carregando,
   usuarioAutenticado,
+  usuarioAtual,
+  alunoTermos,
+  onAlunoTermosAtualizado,
+  onRecarregarBancas,
   onIrParaProfessor,
 }: StudentLandingPageProps) {
   const [turmaSelecionada, setTurmaSelecionada] = useState<'Todas' | 'I2DEV-A' | 'I2DEV-B'>('Todas');
@@ -317,11 +339,27 @@ export function StudentLandingPage({
     alunoNome: string;
   } | null>(null);
   const [arquivosModalBancaId, setArquivosModalBancaId] = useState<string | null>(null);
+  const [modalAcessoState, setModalAcessoState] = useState<{
+    aberto: boolean;
+    apenasLeitura: boolean;
+  }>({ aberto: false, apenasLeitura: false });
+
+  const isDocenteLogado = usuarioAutenticado;
+  const matriculaAluno = normalizarMatricula(alunoTermos?.matricula);
+  const isAlunoComTermos = Boolean(
+    usuarioAtual && alunoTermos?.termos_aceitos && matriculaAluno,
+  );
+  const usuarioPrecisaCompletarTermos = Boolean(
+    usuarioAtual && !isDocenteLogado && !isAlunoComTermos,
+  );
 
   // Fechar modais com tecla Escape (prioridade para o modal mais acima)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (modalAcessoState.aberto) {
+        return;
+      }
       if (msepModalState) {
         setMsepModalState(null);
       } else if (arquivosModalBancaId) {
@@ -332,18 +370,20 @@ export function StudentLandingPage({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [msepModalState, arquivosModalBancaId, bancaExpandidaId]);
+  }, [msepModalState, arquivosModalBancaId, bancaExpandidaId, modalAcessoState.aberto]);
 
   // Travar scroll do fundo quando houver algum modal aberto
   useEffect(() => {
-    const algumModalAberto = Boolean(bancaExpandidaId || msepModalState || arquivosModalBancaId);
+    const algumModalAberto = Boolean(
+      bancaExpandidaId || msepModalState || arquivosModalBancaId || modalAcessoState.aberto,
+    );
     if (!algumModalAberto) return;
     const anterior = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = anterior;
     };
-  }, [bancaExpandidaId, msepModalState, arquivosModalBancaId]);
+  }, [bancaExpandidaId, msepModalState, arquivosModalBancaId, modalAcessoState.aberto]);
 
   const bancasOrdenadas = useMemo(() => {
     return [...bancas].sort(compararOrdemApresentacao);
@@ -389,23 +429,45 @@ export function StudentLandingPage({
       if (turmaSelecionada !== 'Todas' && b.turma !== turmaSelecionada) return false;
 
       const info = resolverDadosBancaRealizada(b, mapaSessoesBanca[b.id]);
+      const podeVer =
+        isDocenteLogado ||
+        (isAlunoComTermos &&
+          alunoPertenceAoGrupo(b, matriculaAluno, mapaSessoesBanca[b.id]));
       if (situacaoFiltro === 'realizadas' && !info.realizada) return false;
       if (situacaoFiltro === 'proximas' && info.realizada) return false;
-      if (
-        situacaoFiltro === 'pendencias' &&
-        !info.adiamentoAtivo &&
-        (!info.realizada || (!info.possuiPendencias && info.statusLiberacao === 'Aprovado'))
-      ) {
-        return false;
+      if (situacaoFiltro === 'pendencias') {
+        if (!podeVer) {
+          if (!info.adiamentoAtivo) return false;
+        } else if (
+          !info.adiamentoAtivo &&
+          (!info.realizada || (!info.possuiPendencias && info.statusLiberacao === 'Aprovado'))
+        ) {
+          return false;
+        }
       }
 
       if (q) {
-        const alvo = `${b.turma} ${b.grupo} ${b.projeto} ${b.tema} ${b.integrantes.join(' ')}`.toLowerCase();
+        const podeBuscarIntegrantes =
+          isDocenteLogado ||
+          (isAlunoComTermos &&
+            alunoPertenceAoGrupo(b, matriculaAluno, mapaSessoesBanca[b.id]));
+        const alvo = `${b.turma} ${b.grupo} ${b.projeto} ${b.tema} ${
+          podeBuscarIntegrantes ? b.integrantes.join(' ') : ''
+        }`.toLowerCase();
         if (!alvo.includes(q)) return false;
       }
       return true;
     });
-  }, [bancasOrdenadas, mapaSessoesBanca, turmaSelecionada, situacaoFiltro, busca]);
+  }, [
+    bancasOrdenadas,
+    mapaSessoesBanca,
+    turmaSelecionada,
+    situacaoFiltro,
+    busca,
+    isDocenteLogado,
+    isAlunoComTermos,
+    matriculaAluno,
+  ]);
 
   const gruposPorTurma = useMemo(() => {
     const turmas: ('I2DEV-A' | 'I2DEV-B')[] =
@@ -418,31 +480,82 @@ export function StudentLandingPage({
       .filter((sec) => sec.itens.length > 0);
   }, [bancasFiltradas, turmaSelecionada]);
 
-  // Dados ativos para os modais
-  const bancaExpandida = bancaExpandidaId ? mapaBancasPorId[bancaExpandidaId] : null;
+  const alunoEncontrouGrupo = useMemo(() => {
+    if (!isAlunoComTermos) return false;
+    return bancasOrdenadas.some((b) =>
+      alunoPertenceAoGrupo(b, matriculaAluno, mapaSessoesBanca[b.id]),
+    );
+  }, [isAlunoComTermos, bancasOrdenadas, matriculaAluno, mapaSessoesBanca]);
+
+  const podeVisualizarGrupo = (banca: AvaliacaoGrupo | null): boolean => {
+    if (!banca) return false;
+    if (isDocenteLogado) return true;
+    if (!isAlunoComTermos) return false;
+    return alunoPertenceAoGrupo(banca, matriculaAluno, mapaSessoesBanca[banca.id]);
+  };
+
+  // Dados ativos para os modais (bloqueados caso não autorizado)
+  const bancaExpandidaCandidata = bancaExpandidaId ? mapaBancasPorId[bancaExpandidaId] : null;
+  const bancaExpandida = podeVisualizarGrupo(bancaExpandidaCandidata)
+    ? bancaExpandidaCandidata
+    : null;
   const infoExpandida = bancaExpandida
     ? resolverDadosBancaRealizada(bancaExpandida, mapaSessoesBanca[bancaExpandida.id])
     : null;
   const sessaoExpandida = bancaExpandida ? mapaSessoesBanca[bancaExpandida.id] : undefined;
 
-  const bancaMsep = msepModalState ? mapaBancasPorId[msepModalState.bancaId] : null;
+  const bancaMsepCandidata = msepModalState ? mapaBancasPorId[msepModalState.bancaId] : null;
+  const bancaMsep = podeVisualizarGrupo(bancaMsepCandidata) ? bancaMsepCandidata : null;
   const infoMsep = bancaMsep
     ? resolverDadosBancaRealizada(bancaMsep, mapaSessoesBanca[bancaMsep.id])
     : null;
+  const integrantesVisiveisMsep = useMemo(() => {
+    if (!infoMsep) return [];
+    if (isDocenteLogado) return infoMsep.integrantes;
+    const meu = obterIntegrantePorMatricula(infoMsep.integrantes, matriculaAluno);
+    return meu ? [meu] : [];
+  }, [infoMsep, isDocenteLogado, matriculaAluno]);
+
   const alunoMsepSelecionado =
-    infoMsep && msepModalState
-      ? infoMsep.integrantes.find((i) => i.nome === msepModalState.alunoNome) ||
-        infoMsep.integrantes[0] ||
+    integrantesVisiveisMsep.length > 0 && msepModalState
+      ? integrantesVisiveisMsep.find((i) => i.nome === msepModalState.alunoNome) ||
+        integrantesVisiveisMsep[0] ||
         null
       : null;
 
-  const bancaArquivos = arquivosModalBancaId ? mapaBancasPorId[arquivosModalBancaId] : null;
+  const bancaArquivosCandidata = arquivosModalBancaId
+    ? mapaBancasPorId[arquivosModalBancaId]
+    : null;
+  const bancaArquivos = podeVisualizarGrupo(bancaArquivosCandidata)
+    ? bancaArquivosCandidata
+    : null;
 
   const abrirModalMsep = (banca: AvaliacaoGrupo, alunoNome?: string) => {
+    if (!podeVisualizarGrupo(banca)) {
+      setModalAcessoState({ aberto: true, apenasLeitura: false });
+      return;
+    }
     const info = resolverDadosBancaRealizada(banca, mapaSessoesBanca[banca.id]);
-    const primeiroNome = alunoNome || info.integrantes[0]?.nome || banca.integrantes[0] || '';
+    const meuIntegrante = !isDocenteLogado
+      ? obterIntegrantePorMatricula(info.integrantes, matriculaAluno)
+      : null;
+    const primeiroNome =
+      meuIntegrante?.nome ||
+      alunoNome ||
+      info.integrantes[0]?.nome ||
+      banca.integrantes[0] ||
+      '';
     if (!primeiroNome) return;
     setMsepModalState({ bancaId: banca.id, alunoNome: primeiroNome });
+  };
+
+  const handleSairAluno = async () => {
+    setBancaExpandidaId(null);
+    setMsepModalState(null);
+    setArquivosModalBancaId(null);
+    await signOut(auth);
+    onAlunoTermosAtualizado(null);
+    await onRecarregarBancas();
   };
 
   return (
@@ -469,20 +582,84 @@ export function StudentLandingPage({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex flex-wrap shrink-0 items-center justify-end gap-2">
             {resumoStats.aoVivo > 0 && (
-              <span className="hidden items-center gap-1.5 rounded-full border border-red-500/40 bg-red-600/20 px-3 py-1 text-xs font-bold text-red-200 md:inline-flex">
+              <span className="hidden items-center gap-1.5 rounded-full border border-red-500/40 bg-red-600/20 px-3 py-1 text-xs font-bold text-red-200 xl:inline-flex">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-red-400" />
                 {resumoStats.aoVivo} Banca Ao Vivo
               </span>
             )}
             <button
               type="button"
+              onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: true })}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-white/30 hover:bg-white/10"
+            >
+              <FileText className="h-3.5 w-3.5 text-red-400" />
+              <span className="hidden sm:inline">Política de Acesso &amp; Termos (LGPD)</span>
+              <span className="sm:hidden">Termos LGPD</span>
+            </button>
+
+            {isAlunoComTermos ? (
+              <div className="flex items-center gap-1.5">
+                <span
+                  title={`Autenticado: ${alunoTermos?.nome} • Matrícula ${matriculaAluno}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-3 py-1.5 text-xs font-bold text-emerald-200"
+                >
+                  <UserCheck className="h-3.5 w-3.5 text-emerald-400" />
+                  <span className="max-w-[140px] truncate">
+                    {alunoTermos?.nome?.split(' ')[0] || 'Aluno'}
+                  </span>
+                  <span className="hidden font-mono text-[10px] text-emerald-300/90 md:inline">
+                    • RA {matriculaAluno}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSairAluno()}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-bold text-slate-200 transition hover:bg-white/15"
+                  title="Sair da conta do aluno"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Sair</span>
+                </button>
+              </div>
+            ) : usuarioPrecisaCompletarTermos ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: false })}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-400/60 bg-amber-500/20 px-3 py-2 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/30"
+                >
+                  <UserCheck className="h-3.5 w-3.5" />
+                  <span>Concluir Cadastro Aluno</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSairAluno()}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 py-2 text-xs font-bold text-slate-200 transition hover:bg-white/15"
+                  title="Sair"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : !isDocenteLogado ? (
+              <button
+                type="button"
+                onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: false })}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/20 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-sm transition duration-200 hover:bg-slate-100 active:scale-[0.98]"
+              >
+                <LogIn className="h-3.5 w-3.5 text-red-600" />
+                <span>Entrar / Cadastrar Aluno</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
               onClick={onIrParaProfessor}
               className="inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl bg-red-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition duration-200 hover:bg-red-500 active:scale-[0.98]"
             >
               <ShieldCheck className="h-4 w-4" />
-              <span>{usuarioAutenticado ? 'Painel do Professor' : 'Área do Professor'}</span>
+              <span>{isDocenteLogado ? 'Painel do Professor' : 'Área do Professor'}</span>
             </button>
           </div>
         </div>
@@ -501,9 +678,19 @@ export function StudentLandingPage({
         <div className="relative mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:py-10">
           <div className="grid items-start gap-8 lg:grid-cols-12">
             <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2 rounded-full border border-red-500/30 bg-red-600/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-red-300">
-                <GraduationCap className="h-3.5 w-3.5" />
-                Portal Oficial dos Alunos • PSOF3 — SENAI Ourinhos
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-2 rounded-full border border-red-500/30 bg-red-600/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-red-300">
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  Portal Oficial dos Alunos • PSOF3 — SENAI Ourinhos
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: true })}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/10 px-3 py-1 text-[11px] font-semibold text-sky-200 transition hover:border-sky-400/50 hover:bg-sky-500/20"
+                >
+                  <Sparkles className="h-3 w-3 text-sky-300" />
+                  <span>Transparência de IA (Política SENAI-SP)</span>
+                </button>
               </div>
               <h1 className="mt-3 text-3xl font-black tracking-tight text-white sm:text-4xl">
                 Acompanhe sua Banca e Resultados de TCC
@@ -511,8 +698,10 @@ export function StudentLandingPage({
               <p className="mt-3 max-w-[65ch] text-sm leading-relaxed text-slate-300 sm:text-base">
                 Consulte o andamento das apresentações das turmas{' '}
                 <strong className="text-white">I2DEV-A</strong> e{' '}
-                <strong className="text-white">I2DEV-B</strong>: status da banca, notas liberadas,
-                detalhamento completo por integrante e critérios oficiais da rubrica{' '}
+                <strong className="text-white">I2DEV-B</strong>: cronograma oficial no modo
+                público e, após login do aluno com aceite da{' '}
+                <strong className="text-white">Política de Acesso &amp; LGPD</strong>, acesso
+                individual às notas e critérios da rubrica{' '}
                 <strong className="text-white">MSEP</strong>.
               </p>
 
@@ -577,6 +766,21 @@ export function StudentLandingPage({
                     {turma === 'Todas' ? `Todas (${resumoStats.total})` : `Turma ${turma}`}
                   </button>
                 ))}
+
+                {!isDocenteLogado && !isAlunoComTermos && (
+                  <button
+                    type="button"
+                    onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: false })}
+                    className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/25"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>
+                      {usuarioPrecisaCompletarTermos
+                        ? 'Concluir Cadastro (Matrícula & LGPD)'
+                        : 'Consultar Minhas Notas (Login Aluno)'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -661,7 +865,13 @@ export function StudentLandingPage({
               [
                 { id: 'todas', label: 'Todas as Apresentações' },
                 { id: 'proximas', label: 'Ainda Vão Ocorrer' },
-                { id: 'realizadas', label: 'Já Realizadas (Com Notas)' },
+                {
+                  id: 'realizadas',
+                  label:
+                    isDocenteLogado || isAlunoComTermos
+                      ? 'Já Realizadas (Com Notas)'
+                      : 'Já Realizadas',
+                },
                 { id: 'pendencias', label: 'Com Pendências / Retidas' },
               ] as const
             ).map((opt) => (
@@ -686,8 +896,16 @@ export function StudentLandingPage({
               type="text"
               value={busca}
               onChange={(e) => setBusca(e.target.value)}
-              placeholder="Buscar aluno, grupo ou projeto..."
-              aria-label="Buscar aluno, grupo ou projeto"
+              placeholder={
+                isDocenteLogado
+                  ? 'Buscar aluno, grupo ou projeto...'
+                  : 'Buscar turma, grupo ou projeto...'
+              }
+              aria-label={
+                isDocenteLogado
+                  ? 'Buscar aluno, grupo ou projeto'
+                  : 'Buscar turma, grupo ou projeto'
+              }
               className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2 pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-500 transition focus:border-red-500 focus:bg-white focus:outline-none"
             />
             {busca && (
@@ -702,6 +920,70 @@ export function StudentLandingPage({
             )}
           </div>
         </div>
+
+        {/* Banner informativo de privacidade (LGPD) ou sessão discente ativa */}
+        {!isDocenteLogado && (
+          isAlunoComTermos ? (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+                alunoEncontrouGrupo
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                  : 'border-amber-200 bg-amber-50 text-amber-950'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <UserCheck
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    alunoEncontrouGrupo ? 'text-emerald-600' : 'text-amber-600'
+                  }`}
+                />
+                <div>
+                  <p className="font-extrabold">
+                    {alunoEncontrouGrupo
+                      ? `Sessão discente ativa: ${alunoTermos?.nome} (Matrícula ${matriculaAluno})`
+                      : `Matrícula ${matriculaAluno} não localizada nos grupos cadastrados`}
+                  </p>
+                  <p className="text-[11px] opacity-85">
+                    {alunoEncontrouGrupo
+                      ? 'Por conformidade à LGPD, apenas o card do seu grupo exibe notas, pareceres e critérios individuais MSEP.'
+                      : 'Verifique se o número de matrícula informado está correto ou contate o professor responsável.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: true })}
+                className="cursor-pointer rounded-xl border border-black/10 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-800 transition hover:bg-slate-100"
+              >
+                Ver Termos Aceitos (v{alunoTermos?.versao_termos || '1.0'})
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700 shadow-2xs">
+              <div className="flex items-start gap-2.5">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <div>
+                  <p className="font-extrabold text-slate-900">
+                    Modo Cronograma Público (Proteção de Dados — LGPD &amp; PSI v.05)
+                  </p>
+                  <p className="text-[11px] text-slate-600">
+                    Nomes de discentes e notas ficam ocultos para visitantes. Faça login como aluno e
+                    aceite os termos para consultar os resultados exclusivos do seu grupo.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: false })}
+                className="cursor-pointer rounded-xl bg-red-600 px-3.5 py-2 text-[11px] font-extrabold text-white shadow-2xs transition hover:bg-red-500"
+              >
+                {usuarioPrecisaCompletarTermos
+                  ? 'Concluir Cadastro Aluno'
+                  : 'Entrar / Cadastrar Aluno'}
+              </button>
+            </div>
+          )
+        )}
 
         {/* Estado de Carregamento (Skeleton no formato exato de 3 colunas) */}
         {carregando ? (
@@ -759,12 +1041,20 @@ export function StudentLandingPage({
                 {secaoTurma.itens.map((banca, idx) => {
                   const sessao = mapaSessoesBanca[banca.id];
                   const info = resolverDadosBancaRealizada(banca, sessao);
+                  const pertenceAoGrupoAluno =
+                    isAlunoComTermos && alunoPertenceAoGrupo(banca, matriculaAluno, sessao);
+                  const podeVerDetalhesCard = isDocenteLogado || pertenceAoGrupoAluno;
                   const arquivosEncontrados = banca.arquivos_entregues.filter((a) => a.encontrado);
-                  const notaLiberada = info.realizada && info.statusLiberacao === 'Aprovado';
+                  const notaLiberada =
+                    podeVerDetalhesCard && info.realizada && info.statusLiberacao === 'Aprovado';
                   const notaRetida =
-                    info.realizada && info.statusLiberacao === 'Nota Retida (Pendências)';
+                    podeVerDetalhesCard &&
+                    info.realizada &&
+                    info.statusLiberacao === 'Nota Retida (Pendências)';
                   const novaApresentacao =
-                    info.realizada && info.statusLiberacao === 'Nova Chance (Data Futura)';
+                    podeVerDetalhesCard &&
+                    info.realizada &&
+                    info.statusLiberacao === 'Nova Chance (Data Futura)';
 
                   // Cores semânticas de barra superior e borda
                   const faixaTopo = info.emAndamento
@@ -773,18 +1063,24 @@ export function StudentLandingPage({
                     ? info.adiamentoAtivo
                       ? 'bg-red-600'
                       : 'bg-amber-400'
+                    : !podeVerDetalhesCard
+                    ? 'bg-slate-700'
                     : notaLiberada
                     ? 'bg-emerald-500'
                     : notaRetida
                     ? 'bg-orange-500'
                     : 'bg-red-600';
 
-                  const bordaCard = info.emAndamento
+                  const bordaCard = pertenceAoGrupoAluno
+                    ? 'border-red-400 ring-2 ring-red-200/80 hover:border-red-500'
+                    : info.emAndamento
                     ? 'border-red-300 ring-2 ring-red-200/80 hover:border-red-500'
                     : !info.realizada
                     ? info.adiamentoAtivo
                       ? 'border-red-200 hover:border-red-400'
                       : 'border-amber-200/90 hover:border-amber-400'
+                    : !podeVerDetalhesCard
+                    ? 'border-slate-200 hover:border-slate-400'
                     : notaLiberada
                     ? 'border-emerald-200 hover:border-emerald-400'
                     : notaRetida
@@ -806,37 +1102,49 @@ export function StudentLandingPage({
                       <div className="flex flex-1 flex-col p-5">
                         {/* Linha 1: Ordem + Grupo + Selo de Estado */}
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex min-w-0 items-center gap-2">
                             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 font-mono text-xs font-black text-white">
                               #{String(banca.ordem_apresentacao).padStart(2, '0')}
                             </span>
                             <span className="truncate rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700">
                               {banca.grupo}
                             </span>
+                            {pertenceAoGrupoAluno && (
+                              <span className="shrink-0 rounded-md border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-black uppercase text-red-700">
+                                Seu Grupo
+                              </span>
+                            )}
                           </div>
 
                           {/* Badge do Estado Atual */}
                           {info.realizada ? (
-                            <span
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wide ${
-                                notaLiberada
-                                  ? 'bg-emerald-600 text-white'
-                                  : notaRetida
-                                  ? 'bg-orange-500 text-white'
-                                  : 'bg-red-600 text-white'
-                              }`}
-                            >
-                              {notaLiberada && <CheckCircle2 className="h-3 w-3" />}
-                              {notaRetida && <Lock className="h-3 w-3" />}
-                              {novaApresentacao && <XCircle className="h-3 w-3" />}
-                              <span>
-                                {notaLiberada
-                                  ? 'Nota Liberada'
-                                  : notaRetida
-                                  ? 'Nota Retida'
-                                  : 'Nova Banca'}
+                            podeVerDetalhesCard ? (
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wide ${
+                                  notaLiberada
+                                    ? 'bg-emerald-600 text-white'
+                                    : notaRetida
+                                    ? 'bg-orange-500 text-white'
+                                    : 'bg-red-600 text-white'
+                                }`}
+                              >
+                                {notaLiberada && <CheckCircle2 className="h-3 w-3" />}
+                                {notaRetida && <Lock className="h-3 w-3" />}
+                                {novaApresentacao && <XCircle className="h-3 w-3" />}
+                                <span>
+                                  {notaLiberada
+                                    ? 'Nota Liberada'
+                                    : notaRetida
+                                    ? 'Nota Retida'
+                                    : 'Nova Banca'}
+                                </span>
                               </span>
-                            </span>
+                            ) : (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide text-slate-700">
+                                <CheckCircle2 className="h-3 w-3 text-slate-600" />
+                                <span>Banca Realizada</span>
+                              </span>
+                            )
                           ) : info.emAndamento ? (
                             <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-white">
                               <span className="h-1.5 w-1.5 animate-ping rounded-full bg-white" />
@@ -887,26 +1195,87 @@ export function StudentLandingPage({
                           </span>
                         </div>
 
-                        {/* Linha 4: Integrantes (compacto com altura uniforme) */}
-                        <div className="mt-3 flex min-h-[1.75rem] flex-wrap items-center gap-1">
-                          {banca.integrantes.slice(0, 4).map((nome) => (
-                            <span
-                              key={nome}
-                              className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
-                            >
-                              {nome}
-                            </span>
-                          ))}
-                          {banca.integrantes.length > 4 && (
-                            <span className="rounded-md bg-slate-200/80 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                              +{banca.integrantes.length - 4}
-                            </span>
-                          )}
-                        </div>
+                        {/* Linha 4: Integrantes (exibido somente para docente ou integrante do grupo) */}
+                        {podeVerDetalhesCard ? (
+                          <div className="mt-3 flex min-h-[1.75rem] flex-wrap items-center gap-1">
+                            {banca.integrantes.slice(0, 4).map((nome) => (
+                              <span
+                                key={nome}
+                                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                              >
+                                {nome}
+                              </span>
+                            ))}
+                            {banca.integrantes.length > 4 && (
+                              <span className="rounded-md bg-slate-200/80 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                +{banca.integrantes.length - 4}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mt-3 flex min-h-[1.75rem] items-center gap-1.5 text-[11px] font-medium text-slate-400">
+                            <Lock className="h-3 w-3 shrink-0" />
+                            <span>Integrantes protegidos (LGPD)</span>
+                          </div>
+                        )}
 
                         {/* Bloco Central: Foco no Estado Atual e Nota Liberada */}
                         <div className="mt-4 flex-1">
-                          {notaLiberada ? (
+                          {!podeVerDetalhesCard ? (
+                            info.emAndamento ? (
+                              <div className="flex h-full flex-col justify-center rounded-xl border border-red-300 bg-red-50/80 p-3.5">
+                                <div className="flex items-center gap-2 text-xs font-extrabold text-red-800">
+                                  <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" />
+                                  <span>Apresentação em Andamento</span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-red-700/90">
+                                  Banca examinadora reunida neste momento conforme cronograma oficial.
+                                </p>
+                              </div>
+                            ) : info.adiamentoAtivo ? (
+                              <div className="flex h-full flex-col justify-center rounded-xl border border-red-200 bg-red-50/70 p-3.5">
+                                <div className="flex items-center gap-2 text-xs font-extrabold text-red-900">
+                                  <CalendarClock className="h-4 w-4 shrink-0 text-red-600" />
+                                  <span>Não Apresentou — Data Futura</span>
+                                </div>
+                                <p className="mt-1 font-mono text-[11px] font-bold text-red-800">
+                                  Nova previsão:{' '}
+                                  {formatarDataPrevistaBr(info.adiamentoAtivo.nova_data_prevista)}
+                                </p>
+                              </div>
+                            ) : info.realizada ? (
+                              <div className="flex h-full flex-col justify-center rounded-xl border border-slate-200 bg-slate-50/90 p-3.5">
+                                <div className="flex items-center gap-2 text-xs font-extrabold text-slate-800">
+                                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                                  <span>Banca Concluída</span>
+                                </div>
+                                <p className="mt-1 text-[11px] leading-snug text-slate-500">
+                                  Notas e pareceres ficam visíveis apenas para os integrantes
+                                  autenticados deste grupo.
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="flex h-full flex-col justify-center rounded-xl border border-slate-200 bg-slate-50/90 p-3.5">
+                                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                                  {banca.entregue_na_pasta ? (
+                                    <FileCheck2 className="h-4 w-4 text-emerald-600" />
+                                  ) : (
+                                    <FolderOpen className="h-4 w-4 text-amber-600" />
+                                  )}
+                                  <span>
+                                    {banca.entregue_na_pasta
+                                      ? 'Arquivos Entregues'
+                                      : 'Entrega Pendente'}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-slate-500">
+                                  {banca.entregue_na_pasta
+                                    ? 'Entrega recebida. Aguardando realização da banca.'
+                                    : 'Aguardando envio dos arquivos na pasta oficial da turma.'}
+                                </p>
+                              </div>
+                            )
+                          ) : notaLiberada ? (
                             <div className="flex h-full flex-col justify-center rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
                               <div className="flex items-baseline justify-between gap-2">
                                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
@@ -1003,7 +1372,25 @@ export function StudentLandingPage({
 
                         {/* Rodapé do Card (alinhado na base para todos terem exatamente o mesmo tamanho) */}
                         <div className="mt-4 border-t border-slate-100 pt-3.5">
-                          {info.realizada ? (
+                          {!podeVerDetalhesCard ? (
+                            !isAlunoComTermos ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setModalAcessoState({ aberto: true, apenasLeitura: false })
+                                }
+                                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50/80 px-3 py-2 text-[11px] font-bold text-red-700 transition duration-200 hover:border-red-400 hover:bg-red-100"
+                              >
+                                <Lock className="h-3.5 w-3.5 shrink-0" />
+                                <span>Faça login como aluno para consultar suas notas</span>
+                              </button>
+                            ) : (
+                              <div className="flex h-[34px] items-center justify-center gap-1.5 rounded-xl bg-slate-50 px-2 text-[11px] font-semibold text-slate-400">
+                                <Lock className="h-3 w-3 shrink-0" />
+                                <span>Notas restritas aos integrantes do grupo</span>
+                              </div>
+                            )
+                          ) : info.realizada ? (
                             <div className="grid grid-cols-2 gap-2">
                               <button
                                 type="button"
@@ -1276,7 +1663,12 @@ export function StudentLandingPage({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {infoExpandida.integrantes.map((al) => {
+                      {(isDocenteLogado
+                        ? infoExpandida.integrantes
+                        : infoExpandida.integrantes.filter(
+                            (al) => normalizarMatricula(al.matricula) === matriculaAluno,
+                          )
+                      ).map((al) => {
                         const ap = al.resultado === 'Aprovado';
                         const ret = al.resultado === 'Nota Retida (Pendências)';
                         return (
@@ -1614,10 +2006,10 @@ export function StudentLandingPage({
                   </button>
                 </div>
 
-                {/* Abas rápidas para alternar entre os integrantes do grupo */}
-                {infoMsep.integrantes.length > 1 && (
+                {/* Abas rápidas para alternar entre os integrantes do grupo (somente docentes) */}
+                {isDocenteLogado && integrantesVisiveisMsep.length > 1 && (
                   <div className="mt-4 flex flex-wrap items-center gap-1.5">
-                    {infoMsep.integrantes.map((al) => {
+                    {integrantesVisiveisMsep.map((al) => {
                       const ativo = al.nome === alunoMsepSelecionado.nome;
                       return (
                         <button
@@ -1883,6 +2275,62 @@ export function StudentLandingPage({
           </div>
         </div>
       )}
+
+      {/* Rodapé Institucional (Política de Acesso, LGPD e Declaração IAG SENAI-SP) */}
+      <footer className="mt-8 border-t border-slate-200 bg-slate-950 text-slate-300">
+        <div className="mx-auto flex max-w-7xl flex-col gap-5 px-4 py-8 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-black uppercase tracking-wider text-white">
+                794 — Escola SENAI Ourinhos • PSOF3 v{APP_VERSION}
+              </span>
+              <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
+                PSI v.05 &amp; LGPD (Lei nº 13.709/2018)
+              </span>
+            </div>
+            <p className="max-w-2xl text-[11px] leading-relaxed text-slate-400">
+              <strong className="text-slate-200">
+                Declaração de Uso Responsável de IA (Política de IAG SENAI-SP — Dez/2025):
+              </strong>{' '}
+              Análises automáticas e eventuais recursos de IA generativa atuam exclusivamente como
+              apoio diagnóstico prévio. A avaliação acadêmica e a atribuição das notas finais são
+              integralmente soberanas e humanas, conduzidas pelos docentes da banca examinadora.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: true })}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-bold text-white transition hover:border-white/30 hover:bg-white/10"
+            >
+              <FileText className="h-4 w-4 text-red-400" />
+              <span>Política de Acesso, Privacidade (LGPD) e Termos e Condições</span>
+            </button>
+
+            {!isDocenteLogado && !isAlunoComTermos && (
+              <button
+                type="button"
+                onClick={() => setModalAcessoState({ aberto: true, apenasLeitura: false })}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-red-500"
+              >
+                <LogIn className="h-4 w-4" />
+                <span>Entrar / Cadastrar Aluno</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </footer>
+
+      <ModalAcessoAluno
+        aberto={modalAcessoState.aberto}
+        apenasLeitura={modalAcessoState.apenasLeitura}
+        usuarioAtual={usuarioAtual}
+        alunoTermos={alunoTermos}
+        onFechar={() => setModalAcessoState({ aberto: false, apenasLeitura: false })}
+        onAlunoTermosAtualizado={onAlunoTermosAtualizado}
+        onRecarregarBancas={onRecarregarBancas}
+      />
     </div>
   );
 }

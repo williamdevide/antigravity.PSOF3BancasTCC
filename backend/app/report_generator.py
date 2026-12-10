@@ -282,6 +282,11 @@ def gerar_html_ficha_msep(av: AvaliacaoGrupoModel) -> str:
         parecer_html = html.escape(av.parecer_tecnico or "Sem observações adicionais.").replace("\n", "<br/>")
     fortes_html = "".join(f"<li>{html.escape(p[:90])}</li>" for p in av.pontos_fortes[:4]) or "<li>Entregáveis recebidos na pasta da turma.</li>"
     atencao_html = "".join(f"<li>{html.escape(p[:90])}</li>" for p in av.pontos_atencao[:4]) or "<li>Nenhuma pendência crítica de estrutura.</li>"
+    modo_iag_ficha = (
+        "Auditoria determinística (AST/SQL/HTTP) + síntese textual opcional via Gemini API"
+        if av.usou_llm_gemini
+        else "Auditoria 100% determinística (AST/SQL/HTTP — sem envio de dados a IAG externa)"
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
@@ -492,7 +497,11 @@ def gerar_html_ficha_msep(av: AvaliacaoGrupoModel) -> str:
   </tr>
 </table>
 
-<div class="footer-bar" style="margin-top: 6px;">
+<div style="margin-top: 3px; padding: 2px 5px; border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 3px; font-size: 6.5px; color: #475569; line-height: 1.1; text-align: center;">
+  <strong>Transparência de IA (Política IAG SENAI-SP — 5.3.2 / 5.3.3):</strong> {html.escape(modo_iag_ficha)}. Rubricas, parecer final e notas sob revisão e decisão soberana da Banca Docente.
+</div>
+
+<div class="footer-bar" style="margin-top: 4px;">
   Gerado pelo Agente Avaliador de Bancas TCC — Central de Agentes Inteligentes SENAI Ourinhos • {datetime.now().strftime('%d/%m/%Y %H:%M')}
 </div>
 
@@ -722,6 +731,22 @@ def gerar_markdown_dossie_analitico(av: AvaliacaoGrupoModel) -> str:
     else:
         linhas.append(av.parecer_tecnico)
         linhas.append("")
+
+    modo_iag_md = (
+        "Auditoria técnica determinística (AST/SQL/HTTP) complementada por síntese textual opcional via Gemini API."
+        if av.usou_llm_gemini
+        else "Auditoria técnica 100% determinística (AST/SQL/HTTP), sem envio de evidências a IAG externa."
+    )
+    linhas.extend(
+        [
+            "---",
+            "",
+            "> **Transparência e Uso Responsável de IA (Política de IAG SENAI-SP — Itens 5.3.2 e 5.3.3):** "
+            f"{modo_iag_md} Os resultados automatizados constituem subsídio técnico preliminar; "
+            "as rubricas MSEP, o parecer consolidado e as notas finais permanecem sob revisão humana soberana da Banca Examinadora Docente.",
+            "",
+        ]
+    )
     return "\n".join(linhas)
 
 
@@ -902,6 +927,12 @@ def gerar_html_dossie_analitico(av: AvaliacaoGrupoModel) -> str:
   <h2>5. Parecer Técnico Consolidado (Status: {html.escape(av.status_liberacao_nota)})</h2>
   <div style="border:1px solid #cbd5e1; background:#f8fafc; padding:8px 10px; border-radius:6px;">
     {"".join(f"<div style='margin-bottom:6px;'><strong>• {html.escape(b.titulo)}:</strong> {html.escape(b.resumo)}</div>" for b in av.parecer_estruturado) or html.escape(av.parecer_tecnico)}
+  </div>
+
+  <div style="margin-top:10px; border:1px solid #94a3b8; background:#f1f5f9; padding:7px 10px; border-radius:6px; font-size:8.8px; color:#334155;">
+    <strong>Transparência e Uso Responsável de IA (Política de IAG SENAI-SP — Itens 5.3.2 e 5.3.3):</strong>
+    {html.escape("Auditoria técnica determinística (AST/SQL/HTTP) complementada por síntese textual opcional via Gemini API." if av.usou_llm_gemini else "Auditoria técnica 100% determinística (AST/SQL/HTTP), sem envio de evidências a IAG externa.")}
+    Os indicadores automatizados atuam apenas como apoio técnico; a validação das rubricas MSEP, do parecer e das notas individuais é de responsabilidade e revisão humana soberana da Banca Examinadora Docente.
   </div>
 </body>
 </html>

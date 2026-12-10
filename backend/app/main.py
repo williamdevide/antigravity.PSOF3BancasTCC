@@ -39,18 +39,23 @@ from .file_explorer import (
 from .firebase_service import (
     EMAIL_PROFESSOR_TITULAR,
     listar_avaliacoes_firestore,
+    normalizar_matricula,
+    resolver_identidade_requisicao,
     sincronizar_avaliacao_firestore,
     validar_permissao_docente_backend,
 )
 from .models import (
+    AdiamentoDataFuturaModel,
     AgentStatusResponse,
     AgentSummaryModel,
     AtualizarAdiamentoDataFuturaRequest,
+    AuditoriaTecnicaDetalhada,
     AvaliacaoGrupoModel,
     AvaliarRevisaoPosBancaRequest,
     ConfigEnvModel,
     ExecucaoHistorico,
     ExecutarAuditoriaRequest,
+    RevisaoPosBancaModel,
     SalvarAvaliacaoRequest,
     SalvarPendenciasGrupoRequest,
 )
@@ -184,7 +189,7 @@ async def _gravar_uploads_em_pasta(
 app = FastAPI(
     title="Central de Agentes SENAI — Avaliador de Bancas TCC (PSOF3)",
     description="API de orquestração, auditoria híbrida e avaliação MSEP das Bancas de TCC do SENAI Ourinhos.",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 app.add_middleware(
@@ -352,8 +357,84 @@ def abrir_pdf_regra(nome_arquivo: str) -> FileResponse:
     return FileResponse(path=caminho, filename=nome_arquivo, media_type="application/pdf")
 
 
+def _sanitizar_banca_publica(b: AvaliacaoGrupoModel) -> AvaliacaoGrupoModel:
+    """Retorna apenas o cronograma público da banca, zerando/removendo PII e notas (LGPD)."""
+    return AvaliacaoGrupoModel(
+        id=b.id,
+        ordem_apresentacao=b.ordem_apresentacao,
+        turma=b.turma,
+        dia_semana=b.dia_semana,
+        sala=b.sala,
+        data_banca=b.data_banca,
+        data_banca_iso=b.data_banca_iso,
+        horario=b.horario,
+        grupo=b.grupo,
+        grupo_num=b.grupo_num,
+        projeto=b.projeto,
+        tema=b.tema,
+        integrantes=[],
+        entregue_na_pasta=b.entregue_na_pasta,
+        nome_pasta_entregue="",
+        caminho_pasta="",
+        status_avaliacao=b.status_avaliacao,
+        banca_realizada=b.banca_realizada,
+        auditado_em=None,
+        atualizado_em=None,
+        avaliador="",
+        sincronizado_firebase=False,
+        firebase_sync_em=None,
+        arquivos_entregues=[],
+        conformidade_nomenclatura_pct=0.0,
+        auditoria_tecnica=AuditoriaTecnicaDetalhada(),
+        rubricas=[],
+        integrantes_notas=[],
+        perguntas_arguicao=[],
+        p1_total=0.0,
+        p2_total=0.0,
+        p3_grupo_base=0.0,
+        media_nota_final_grupo=0.0,
+        possui_item_insuficiente_grupo=False,
+        itens_insuficientes_grupo=[],
+        status_liberacao_nota=b.status_liberacao_nota,
+        status_liberacao_manual=None,
+        revisao_pos_banca=RevisaoPosBancaModel(),
+        adiamento_data_futura=AdiamentoDataFuturaModel(),
+        historico_pendencias=[],
+        parecer_tecnico="",
+        parecer_estruturado=[],
+        pontos_fortes=[],
+        pontos_atencao=[],
+        usou_llm_gemini=False,
+    )
+
+
+def _sanitizar_banca_por_identidade(
+    b: AvaliacaoGrupoModel,
+    identidade: dict[str, Any],
+) -> AvaliacaoGrupoModel:
+    """Aplica política de minimização LGPD em /api/bancas conforme identidade da requisição."""
+    tipo = str(identidade.get("tipo") or "anonimo")
+    if tipo in ("docente", "titular", "docente_teste"):
+        return b
+
+    if tipo == "aluno" and identidade.get("termos_aceitos") is True:
+        mat_aluno = normalizar_matricula(identidade.get("matricula"))
+        if mat_aluno and any(
+            normalizar_matricula(ind.matricula) == mat_aluno for ind in b.integrantes_notas
+        ):
+            copia = b.model_copy(deep=True)
+            for ind in copia.integrantes_notas:
+                if normalizar_matricula(ind.matricula) != mat_aluno:
+                    ind.matricula = ""
+                    ind.nome_completo_planilha = ""
+            return copia
+
+    return _sanitizar_banca_publica(b)
+
+
 @app.get("/api/bancas")
-def listar_bancas(turma: str | None = Query(default=None)) -> dict[str, Any]:
+def listar_bancas(request: Request, turma: str | None = Query(default=None)) -> dict[str, Any]:
+    identidade = resolver_identidade_requisicao(request.headers.get("Authorization"))
     bancas = sincronizar_e_obter_todas_bancas(executar_auditoria_nos_entregues=False)
     if turma and turma in ("I2DEV-A", "I2DEV-B"):
         bancas = [b for b in bancas if b.turma == turma]
@@ -361,23 +442,25 @@ def listar_bancas(turma: str | None = Query(default=None)) -> dict[str, Any]:
     entregues = sum(1 for b in bancas if b.entregue_na_pasta)
     auditados = sum(1 for b in bancas if b.status_avaliacao in ("auditado_ia", "avaliado_banca"))
     sincronizados = sum(1 for b in bancas if b.sincronizado_firebase)
+    bancas_sanitizadas = [_sanitizar_banca_por_identidade(b, identidade) for b in bancas]
 
     return {
-        "total": len(bancas),
+        "total": len(bancas_sanitizadas),
         "entregues": entregues,
-        "pendentes": len(bancas) - entregues,
+        "pendentes": len(bancas_sanitizadas) - entregues,
         "auditados": auditados,
         "sincronizados_firebase": sincronizados,
-        "bancas": [b.model_dump() for b in bancas],
+        "bancas": [b.model_dump() for b in bancas_sanitizadas],
     }
 
 
 @app.get("/api/bancas/{grupo_id}", response_model=AvaliacaoGrupoModel)
-def obter_banca_detalhe(grupo_id: str) -> AvaliacaoGrupoModel:
+def obter_banca_detalhe(grupo_id: str, request: Request) -> AvaliacaoGrupoModel:
+    identidade = resolver_identidade_requisicao(request.headers.get("Authorization"))
     bancas = sincronizar_e_obter_todas_bancas(executar_auditoria_nos_entregues=False)
     for b in bancas:
         if b.id == grupo_id:
-            return b
+            return _sanitizar_banca_por_identidade(b, identidade)
     raise HTTPException(status_code=404, detail=f"Grupo '{grupo_id}' não encontrado no cronograma.")
 
 
@@ -537,7 +620,11 @@ def sincronizar_grupo_firebase_endpoint(grupo_id: str, request: Request) -> dict
 
 
 @app.get("/api/bancas/{grupo_id}/arquivos")
-def listar_arquivos_entrega_grupo(grupo_id: str) -> dict[str, Any]:
+def listar_arquivos_entrega_grupo(grupo_id: str, request: Request) -> dict[str, Any]:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
     if not obter_meta_e_ordem_grupo(grupo_id):
         raise HTTPException(status_code=404, detail=f"Grupo '{grupo_id}' não encontrado.")
     pasta, _, _ = resolver_ou_criar_pasta_grupo(grupo_id, criar_se_ausente=False)
@@ -735,7 +822,11 @@ def atualizar_adiamento_data_futura_endpoint(
 
 
 @app.get("/api/bancas/{grupo_id}/revisados")
-def listar_arquivos_revisados_grupo(grupo_id: str) -> dict[str, Any]:
+def listar_arquivos_revisados_grupo(grupo_id: str, request: Request) -> dict[str, Any]:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
     if not obter_meta_e_ordem_grupo(grupo_id):
         raise HTTPException(status_code=404, detail=f"Grupo '{grupo_id}' não encontrado.")
     pasta_rev, pasta_grupo, _, _ = resolver_ou_criar_pasta_revisados(grupo_id, criar_se_ausente=False)
@@ -899,7 +990,11 @@ def registrar_pendencia_e_status_endpoint(
 
 
 @app.get("/api/arquivos/arvore")
-def obter_arvore_arquivos_tcc() -> dict[str, Any]:
+def obter_arvore_arquivos_tcc(request: Request) -> dict[str, Any]:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
     cfg = ler_env()
     pasta_tcc = resolver_pasta_tcc(cfg.pasta_tcc)
     return construir_arvore_tcc(pasta_tcc)
@@ -907,9 +1002,14 @@ def obter_arvore_arquivos_tcc() -> dict[str, Any]:
 
 @app.get("/api/arquivos/visualizar")
 def visualizar_conteudo_arquivo_tcc(
+    request: Request,
     caminho: str = Query(...),
     entrada_zip: str | None = Query(default=None),
 ) -> dict[str, Any]:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
     cfg = ler_env()
     pasta_tcc = resolver_pasta_tcc(cfg.pasta_tcc)
     return visualizar_arquivo_tcc(pasta_tcc, caminho, entrada_zip=entrada_zip)
@@ -917,9 +1017,14 @@ def visualizar_conteudo_arquivo_tcc(
 
 @app.get("/api/arquivos/raw")
 def stream_arquivo_tcc_raw(
+    request: Request,
     caminho: str = Query(...),
     download: bool = Query(default=False),
 ) -> FileResponse:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
     cfg = ler_env()
     pasta_tcc = resolver_pasta_tcc(cfg.pasta_tcc)
     alvo, _ = resolver_caminho_tcc_seguro(pasta_tcc, caminho)
@@ -1033,7 +1138,11 @@ def status_agente() -> AgentStatusResponse:
 
 
 @app.get("/api/config", response_model=ConfigEnvModel)
-def obter_config() -> ConfigEnvModel:
+def obter_config(request: Request) -> ConfigEnvModel:
+    validar_permissao_docente_backend(
+        request.headers.get("Authorization"),
+        exigir_titular=False,
+    )
     return ler_env()
 
 

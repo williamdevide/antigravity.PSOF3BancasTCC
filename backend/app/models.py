@@ -20,7 +20,9 @@ class ConfigEnvModel(BaseModel):
     github_token_configurado: bool = False
     github_token_preview: str = ""
     gemini_api_key: str = ""
+    gemini_api_key_configurada: bool = False
     gemini_model: str = "gemini-2.5-flash"
+    usar_gemini_iag: bool = False
     firebase_project_id: str = ""
     firebase_api_key: str = ""
     firebase_auth_domain: str = ""

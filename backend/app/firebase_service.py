@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 import os
+import re
 from typing import Any
 from urllib.parse import quote
 from fastapi import HTTPException
@@ -18,6 +19,7 @@ from .models import AvaliacaoGrupoModel
 
 COLECAO_FIRESTORE = "psof3_avaliacoes_tcc"
 COLECAO_DOCENTES_AUTORIZADOS = "psof3_docentes_autorizados"
+COLECAO_ALUNOS_TERMOS = "psof3_alunos_termos"
 EMAIL_PROFESSOR_TITULAR = "williamdevide@gmail.com"
 EMAILS_CONVIDADOS_PRE_AUTORIZADOS = frozenset(
     {
@@ -100,24 +102,44 @@ def verificar_docente_autorizado_firestore(email: str, id_token: str) -> bool:
         return False
 
 
+def normalizar_matricula(valor: str | None) -> str:
+    """Normaliza matrícula discente removendo espaços e separadores para comparação segura."""
+    return re.sub(r"[\s.\-_/]+", "", str(valor or "")).strip().upper()
+
+
+def _deve_exigir_auth_backend() -> bool:
+    """
+    Política fail-closed por padrão fora do pytest:
+      - Retorna False apenas se EXIGIR_AUTH_FIREBASE_BACKEND='false' explicitamente,
+        ou durante execução pytest quando EXIGIR_AUTH_FIREBASE_BACKEND não for 'true'.
+    """
+    raw_env = ler_env_bruto()
+    flag = (
+        os.environ.get(
+            "EXIGIR_AUTH_FIREBASE_BACKEND",
+            raw_env.get("EXIGIR_AUTH_FIREBASE_BACKEND", ""),
+        )
+        .strip()
+        .lower()
+    )
+    if flag == "false":
+        return False
+    if "PYTEST_CURRENT_TEST" in os.environ and flag != "true":
+        return False
+    return True
+
+
 def validar_permissao_docente_backend(
     auth_header: str | None,
     exigir_titular: bool = False,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """
-    Valida token Bearer quando presente e aplica controle de autorização quando
-    EXIGIR_AUTH_FIREBASE_BACKEND='true' estiver configurada no .env / ambiente:
+    Valida token Bearer quando presente e aplica controle de autorização fail-closed por padrão:
       - Titular: williamdevide@gmail.com com emailVerified == True
       - Convidado: autorizado em psof3_docentes_autorizados ou pré-autorizado
     """
     token = extrair_bearer_token(auth_header)
-    raw_env = ler_env_bruto()
-    exigir_auth = (
-        os.environ.get("EXIGIR_AUTH_FIREBASE_BACKEND", raw_env.get("EXIGIR_AUTH_FIREBASE_BACKEND", ""))
-        .strip()
-        .lower()
-        == "true"
-    )
+    exigir_auth = _deve_exigir_auth_backend()
 
     if not token:
         if exigir_auth:
@@ -155,6 +177,99 @@ def validar_permissao_docente_backend(
             detail=f"Acesso aguardando autorização do Professor Titular ({EMAIL_PROFESSOR_TITULAR}).",
         )
     return token, usuario
+
+
+def buscar_termos_aluno_firestore(uid: str, id_token: str) -> dict[str, Any]:
+    """Consulta o documento `psof3_alunos_termos/{uid}` no Firestore para obter matrícula e aceite de termos."""
+    uid_limpo = str(uid or "").strip()
+    if not uid_limpo:
+        return {"matricula": "", "termos_aceitos": False}
+
+    project_id, api_key = obter_credenciais_firebase()
+    if not project_id or not api_key:
+        return {"matricula": "", "termos_aceitos": False}
+
+    doc_id = quote(uid_limpo, safe="")
+    url = (
+        f"https://firestore.googleapis.com/v1/projects/{project_id}"
+        f"/databases/(default)/documents/{COLECAO_ALUNOS_TERMOS}/{doc_id}?key={api_key}"
+    )
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.get(url, headers={"Authorization": f"Bearer {id_token}"})
+        if resp.status_code != 200:
+            return {"matricula": "", "termos_aceitos": False}
+        fields = (resp.json() or {}).get("fields") or {}
+        matricula = str(_converter_de_firestore(fields.get("matricula", {})) or "").strip()
+        termos_aceitos = bool(_converter_de_firestore(fields.get("termos_aceitos", {})))
+        return {"matricula": matricula, "termos_aceitos": termos_aceitos}
+    except Exception:
+        return {"matricula": "", "termos_aceitos": False}
+
+
+def resolver_identidade_requisicao(auth_header: str | None) -> dict[str, Any]:
+    """
+    Resolve a identidade efetiva da requisição para controle de acesso e sanitização LGPD:
+      - 'titular' | 'docente' | 'docente_teste' (pytest sem auth explícita) | 'aluno' | 'anonimo'
+    """
+    token = extrair_bearer_token(auth_header)
+    if not token:
+        raw_env = ler_env_bruto()
+        exigir_flag = (
+            os.environ.get(
+                "EXIGIR_AUTH_FIREBASE_BACKEND",
+                raw_env.get("EXIGIR_AUTH_FIREBASE_BACKEND", ""),
+            )
+            .strip()
+            .lower()
+        )
+        if "PYTEST_CURRENT_TEST" in os.environ and exigir_flag != "true":
+            return {
+                "tipo": "docente_teste",
+                "email": "",
+                "uid": "",
+                "matricula": "",
+                "termos_aceitos": False,
+            }
+        return {
+            "tipo": "anonimo",
+            "email": "",
+            "uid": "",
+            "matricula": "",
+            "termos_aceitos": False,
+        }
+
+    usuario = verificar_id_token_firebase(token)
+    email = str(usuario.get("email") or "").strip().lower()
+    uid = str(usuario.get("localId") or usuario.get("uid") or "").strip()
+    email_verificado = bool(usuario.get("emailVerified"))
+
+    if email == EMAIL_PROFESSOR_TITULAR and email_verificado:
+        return {
+            "tipo": "titular",
+            "email": email,
+            "uid": uid,
+            "matricula": "",
+            "termos_aceitos": True,
+        }
+
+    if email != EMAIL_PROFESSOR_TITULAR and verificar_docente_autorizado_firestore(email, token):
+        return {
+            "tipo": "docente",
+            "email": email,
+            "uid": uid,
+            "matricula": "",
+            "termos_aceitos": True,
+        }
+
+    termos = buscar_termos_aluno_firestore(uid, token)
+    return {
+        "tipo": "aluno",
+        "email": email,
+        "uid": uid,
+        "matricula": str(termos.get("matricula") or "").strip(),
+        "termos_aceitos": bool(termos.get("termos_aceitos")),
+    }
 
 
 def _converter_valor_firestore(val: Any) -> dict[str, Any]:

@@ -1,9 +1,9 @@
 /**
  * Controle de Versão Oficial — SENAI Ourinhos - Central de Agentes Inteligentes (Avaliador TCC PSOF3)
  */
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
-export const APP_RELEASE_DATE = '2026-11-14';
+export const APP_RELEASE_DATE = '2026-12-10';
 
 export interface ReleaseNote {
   version: string;
@@ -12,6 +12,16 @@ export interface ReleaseNote {
 }
 
 export const VERSION_HISTORY: ReleaseNote[] = [
+  {
+    version: '1.1.0',
+    date: '10/12/2026',
+    highlights: [
+      'Onda 1 de Hardening e Conformidade Normativa (PSI v.05, LGPD Lei nº 13.709/2018 e Política de IAG SENAI-SP Dez/2025).',
+      'Portal Discente com Cadastro/Login, vinculação por Matrícula e aceite obrigatório da Política de Acesso, Privacidade (LGPD) e Termos e Condições (v1.0).',
+      'Visitantes sem login visualizam apenas o cronograma público; alunos autenticados com termos aceitos visualizam exclusivamente as notas e Critérios MSEP do próprio grupo.',
+      'Autenticação backend fail-closed por padrão, proteção Bearer nas rotas de arquivos/configuração, criptografia Fernet no .env, mascaramento de chaves e selos de Transparência de IA.',
+    ],
+  },
   {
     version: '1.0.0',
     date: '14/11/2026',

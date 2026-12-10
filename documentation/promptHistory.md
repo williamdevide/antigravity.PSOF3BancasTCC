@@ -985,6 +985,27 @@ não altere nada fora da pagina do aluno, o restante deve manter-se igual.
 3. **Deploy na VM Oracle Cloud (`147.15.2.73`):**
    - Disparo do webhook de auto-deploy A.C.O. (`POST https://147.15.2.73.sslip.io/api/webhooks/github/bancas`) e validação ao vivo da página de produção e `/api/health`.
 
+---
+
+## Sessão 43 — Auditoria de Conformidade Normativa (PSI v.05 & Política de Uso de IAG SENAI-SP) (10/12/2026)
+
+### Prompt 43 (10/12/2026 - 09:39)
+```text
+/agente-orquestrador /grill-me /goal precisamos validar nosso projeto. inseri uma pasta senai-documentos com a politica de uso de IA e com a PSI do senai. preciso que analise nosso projeto e confronte com as normas fornecidas. no final produza um relatorio similar ao que fizemos no sistema do agenteSenai. gere o md e o pdf na pasta documentation
+```
+
+### Decisões Consolidadas (/grill-me) e Entregáveis Gerados:
+1. **Público-Alvo e Postura Técnica:** Relatório Executivo de Viabilidade, Segurança e Conformidade Normativa direcionado à **GSTI e Coordenação Pedagógica (SENAI-SP)**, seguindo o padrão visual e estrutural do relatório do projeto `agenteSenai`, com transparência total sobre controles conformes e não conformidades reais encontradas no código.
+2. **Enquadramento e Escopo:** Retratado fielmente como `Piloto Educacional / Prova de Conceito em Avaliação (Unidade 794)`, sem alterações de código nesta etapa.
+3. **Confronto Integral com as Normas em `senai-documentos/`:**
+   - Leitura integral de `PSI.pdf` (PSI v.05 — 25/02/2021) e `Politica_uso_IAG_na_educacao_do_SENAI-SP.pdf` (1ª Edição — Dez/2025).
+   - Auditoria técnica real do código (`main.py`, `tcc_auditor.py`, `auditoria_profunda.py`, `firebase_service.py`, `config_manager.py`, `firestore.rules`, `authPolicy.ts`, `StudentLandingPage.tsx`), identificando 6 achados priorizados (ACH-01 a ACH-06) e estruturando um Plano de Adequação em 3 Ondas.
+4. **Arquivos Gerados em `documentation/`:**
+   - `documentation/relatorio_conformidade_ti.md`
+   - `documentation/relatorio_conformidade_ti.html`
+   - `documentation/relatorio_conformidade_ti.pdf` (PDF A4 compilado e validado via PyMuPDF).
+
+
 
 ---
 
@@ -1007,4 +1028,50 @@ não altere nada fora da pagina do aluno, o restante deve manter-se igual.
 
 
 
+
+---
+
+## Sessão 44 — Execução Integral da Onda 1: Hardening Técnico, Cadastro/Login Discente LGPD, Termos e Condições e Transparência IAG (10/12/2026)
+
+### Prompt 44 (10/12/2026)
+```text
+Execução da Onda 1 do Plano de Adequação (PSI v.05, LGPD Lei nº 13.709/2018 e Política de IAG SENAI-SP Dez/2025) em modo swarm multiagente:
+1. Hardening Backend (@backend-hardening): criptografia Fernet (.env), mascaramento de segredos, autenticação fail-closed, proteção de endpoints de arquivos/configuração, sanitização LGPD de /api/bancas por identidade, remoção da função legada Gemini e selos de transparência IAG em relatórios.
+2. Portal Discente, Termos e Firestore (@frontend-student-auth): cadastro/login do aluno com aceite expresso da Política de Acesso, Privacidade (LGPD) e Termos e Condições, coleção psof3_alunos_termos/{uid}, restrição das regras Firestore e isolamento de visualização por matrícula no StudentLandingPage.
+3. Verificação e Documentação (@verifier-docs): validação completa (pytest, oxlint, vite build), atualização do relatório de conformidade (MD/HTML/PDF A4 em 3 páginas) e registro desta Sessão 44.
+```
+
+### Decisões Arquiteturais e Implementações Realizadas:
+1. **Hardening Backend, Fernet e Sanitização LGPD (`backend/app/`):**
+   - Criado [`backend/app/crypto_utils.py`](file:///e:/antigravity/projetos/antigravity.PSOF3BancasTCC/backend/app/crypto_utils.py) com criptografia **Fernet (`AES-128-CBC + HMAC-SHA256`)**, prefixo `enc:fernet:` e chave local em `backend/data/.secret.key` (permissões restritas via ACL NTFS / `chmod 0600`), adicionando `cryptography` ao `backend/requirements.txt`.
+   - Atualizados `config_manager.py` e `models.py` para cifrar `GEMINI_API_KEY` e `GITHUB_TOKEN` em repouso no `.env`, mascarar `gemini_api_key` (`••••••••`) em `GET /api/config` sem sobrescrevê-la no `PUT /api/config`, e adicionar `usar_gemini_iag` (`USAR_GEMINI_IAG=false` por padrão) e `gemini_api_key_configurada`.
+   - Em `firebase_service.py`, `validar_permissao_docente_backend()` passou a operar em modo **fail-closed por padrão** fora de `pytest`, e foi adicionada `resolver_identidade_requisicao()` para distinguir `titular`, `docente`, `aluno` (validando `psof3_alunos_termos/{uid}`) e `anonimo`.
+   - Em `main.py`, exigida autenticação docente Bearer em `GET /api/config`, `GET /api/arquivos/arvore`, `GET /api/arquivos/visualizar`, `GET /api/arquivos/raw`, `GET /api/bancas/{grupo_id}/arquivos` e `GET /api/bancas/{grupo_id}/revisados`; aplicada sanitização LGPD (`_sanitizar_banca_por_identidade`) em `GET /api/bancas` e `GET /api/bancas/{grupo_id}` (visitante/sem aceite recebe apenas cronograma público; aluno com termos aceitos recebe apenas seu grupo com matrícula e nome completo dos colegas mascarados).
+   - Em `tcc_auditor.py`, removida a função legada `_enriquecer_com_gemini_opcional()` e mantido o gate `cfg.usar_gemini_iag and cfg.gemini_api_key`; em `report_generator.py`, inserido aviso de **Transparência IAG (Política 5.3.2 / 5.3.3)** na Ficha MSEP (PDF) e no Dossiê Analítico (PDF e Markdown).
+2. **Portal Discente LGPD, Termos e Condições e Firestore (`firestore.rules` e `frontend/src/`):**
+   - Atualizado `firestore.rules` (821 linhas) com a coleção `psof3_alunos_termos/{uid}`, validação de schema `isValidAlunoTermos`, helper `hasAcceptedStudentTerms()` e restrição de leitura em `psof3_sessoes_banca`, `psof3_analises_automaticas` e `psof3_avaliacoes_tcc` para `isAuthorizedDocente() || hasAcceptedStudentTerms()`.
+   - Criados `frontend/src/services/alunoAuth.ts` (`VERSAO_TERMOS_ALUNO = '1.0'`, normalização/validação de matrícula, listeners e helpers) e `frontend/src/components/ModalAcessoAluno.tsx` (login/cadastro via Google ou E-mail/Senha + Nome + Matrícula + aceite obrigatório da Política de Acesso, Privacidade LGPD e Termos e Condições, além de etapa de conclusão pós-Google e modo `apenasLeitura`).
+   - Atualizados `frontend/src/types.ts`, `frontend/src/components/StudentLandingPage.tsx` e `frontend/src/App.tsx`: visitantes visualizam somente o cronograma público; alunos autenticados com termos aceitos desbloqueiam exclusivamente o card da própria matrícula (`Expandir` e `Critérios MSEP` focado no próprio integrante); adicionados botões permanentes de Termos LGPD e selo/rodapé de Transparência IAG (Política SENAI-SP Dez/2025).
+3. **Verificação Integrada e Atualização Documental:**
+   - Backend: `pytest backend/tests/test_backend.py -v` -> **20 passed in 17.56s** (16 testes anteriores + 4 novos testes de segurança Onda 1).
+   - Frontend: `npx oxlint` em `StudentLandingPage.tsx`, `ModalAcessoAluno.tsx`, `alunoAuth.ts` e `App.tsx` -> **0 errors** (30 warnings pré-existentes em `App.tsx`); `npx vite build` -> **✓ 2122 modules transformed**, compilado em **3.49s**.
+   - Relatório de conformidade atualizado para refletir a conclusão da Onda 1 (ACH-01, ACH-02, ACH-03 e ACH-06 resolvidos; ACH-04 e pendência residual de `./tcc/`/`avaliacoes.json` no Git para deploy da VM registrados honestamente em Onda 2/3) em `documentation/relatorio_conformidade_ti.md`, `documentation/relatorio_conformidade_ti.html` e `documentation/relatorio_conformidade_ti.pdf` (A4, 3 páginas balanceadas validadas via PyMuPDF).
+
+---
+
+## Sessão 45 — Atualização de Versão para `v1.1.0`, Push no GitHub e Deploy em Produção na VM Oracle (10/12/2026)
+
+### Prompt 45 (10/12/2026 - 10:26)
+```text
+atualize no github e na nossa vm, mude a versão para 1.1.0
+```
+
+### Ações Executadas:
+1. **Bump de Versão para `v1.1.0`:**
+   - Atualizados `frontend/src/config/version.ts` (`APP_VERSION = '1.1.0'`, `APP_RELEASE_DATE = '2026-12-10'` e histórico de release), `frontend/package.json`, `backend/app/main.py` (`version="1.1.0"`), `documentation/relatorio_conformidade_ti.md`, `documentation/relatorio_conformidade_ti.html` e recompilado `documentation/relatorio_conformidade_ti.pdf`.
+2. **Validação Pré-Deploy:**
+   - Execução completa de `pytest backend/tests/test_backend.py -v` (20/20 testes aprovados) e `vite build` no frontend.
+3. **Publicação no GitHub e Deploy na VM Oracle Cloud (`147.15.2.73`):**
+   - Commit e push sincronizados para `origin` (`master` e `main`) e `bancas_remote` (`master` e `main`).
+   - Disparo do webhook A.C.O. (`POST https://147.15.2.73.sslip.io/api/webhooks/github/bancas`) e validação ao vivo da versão `1.1.0`, autenticação *fail-closed* (`GET /api/config` retornando HTTP 401 sem token) e sanitização LGPD em `GET /api/bancas`.
 

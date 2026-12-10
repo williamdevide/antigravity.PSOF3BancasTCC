@@ -71,6 +71,10 @@ import {
   type User,
 } from './services/firebase';
 import {
+  escutarTermosAlunoFirestore,
+  normalizarMatricula,
+} from './services/alunoAuth';
+import {
   escutarMeuRegistroDocenteFirestore,
   escutarTodosDocentesAutorizadosFirestore,
   garantirSeedPreAutorizadosFirestore,
@@ -126,6 +130,7 @@ import type {
   NivelMSEP,
   NotaIndividualIntegrante,
   RascunhoAvaliacaoFirestore,
+  RegistroTermosAluno,
   RegrasOficiaisResponse,
   ResultadoFinalTipo,
   RubricaItemAvaliacao,
@@ -301,6 +306,7 @@ export function App() {
 
   const [agentesCatalogo, setAgentesCatalogo] = useState<AgentSummary[]>([]);
   const [bancasBackend, setBancas] = useState<AvaliacaoGrupo[]>([]);
+  const [alunoTermos, setAlunoTermos] = useState<RegistroTermosAluno | null>(null);
   const [mapaAvaliacoesTccFirestore, setMapaAvaliacoesTccFirestore] = useState<
     Record<string, AvaliacaoGrupo>
   >({});
@@ -308,9 +314,16 @@ export function App() {
     if (bancasBackend.length === 0) {
       return Object.values(mapaAvaliacoesTccFirestore).sort(compararBancasTurmaDataHorario);
     }
+    const matAluno = normalizarMatricula(alunoTermos?.matricula);
     return bancasBackend.map((b) => {
       const fb = mapaAvaliacoesTccFirestore[b.id];
       if (!fb) return b;
+      if (rotaAtual === 'alunos' && matAluno) {
+        const pertence = (b.integrantes_notas || []).some(
+          (item) => normalizarMatricula(item.matricula) === matAluno,
+        );
+        if (!pertence) return b;
+      }
       const fbTs = Math.max(dataIsoMs(fb.atualizado_em), dataIsoMs(fb.auditado_em));
       const bkTs = Math.max(dataIsoMs(b.atualizado_em), dataIsoMs(b.auditado_em));
       if (fbTs > bkTs) {
@@ -326,7 +339,7 @@ export function App() {
         firebase_sync_em: b.firebase_sync_em || fb.firebase_sync_em,
       };
     });
-  }, [bancasBackend, mapaAvaliacoesTccFirestore]);
+  }, [bancasBackend, mapaAvaliacoesTccFirestore, rotaAtual, alunoTermos?.matricula]);
 
   const [grupoSelecionadoId, setGrupoSelecionadoId] = useState<string>('I2DEV-B_Grupo08');
   const [turmaFiltro, setTurmaFiltro] = useState<'Todas' | 'I2DEV-A' | 'I2DEV-B'>('Todas');
@@ -452,6 +465,15 @@ export function App() {
     }
   };
 
+  const recarregarBancas = async () => {
+    try {
+      const bancasRes = await api.getBancas();
+      setBancas(bancasRes.bancas || []);
+    } catch {
+      // Ignorar falha momentânea ao atualizar bancas após login/aceite
+    }
+  };
+
   useEffect(() => {
     void carregarTudo();
   }, []);
@@ -490,6 +512,7 @@ export function App() {
           setAvaliadorEdit(user.displayName);
         }
       } else {
+        setAlunoTermos(null);
         setMeuRegistroDocente(null);
         setAutorizacaoDocentePronta(false);
         setListaDocentesAutorizados([]);
@@ -667,6 +690,7 @@ export function App() {
       (reg) => {
         setMeuRegistroDocente(reg);
         if (
+          rotaAtual === 'professor' &&
           !reg &&
           emailNorm &&
           !isEmailPreAutorizadoConvidado(emailNorm) &&
@@ -676,7 +700,11 @@ export function App() {
             solicitacaoRegistradaChaveRef.current = chaveSolic;
             void registrarSolicitacaoAcessoDocente(usuarioAuth);
           }
-        } else if (reg?.status === 'pendente' && solicitacaoRegistradaChaveRef.current !== chaveSolic) {
+        } else if (
+          rotaAtual === 'professor' &&
+          reg?.status === 'pendente' &&
+          solicitacaoRegistradaChaveRef.current !== chaveSolic
+        ) {
           solicitacaoRegistradaChaveRef.current = chaveSolic;
           void registrarSolicitacaoAcessoDocente(usuarioAuth);
         }
@@ -687,25 +715,83 @@ export function App() {
       },
     );
     return () => unsubMeu();
-  }, [usuarioAuth?.uid, usuarioAuth?.email, isProfessorTitular]);
+  }, [usuarioAuth?.uid, usuarioAuth?.email, isProfessorTitular, rotaAtual]);
+
+  // Escutar aceite de termos e matrícula do aluno em psof3_alunos_termos/{uid} (não docentes)
+  useEffect(() => {
+    if (!usuarioAuth || isDocenteAutorizadoAtual) {
+      setAlunoTermos(null);
+      return;
+    }
+    const unsub = escutarTermosAlunoFirestore(
+      usuarioAuth.uid,
+      (reg) => {
+        setAlunoTermos(reg);
+      },
+      () => {
+        setAlunoTermos(null);
+      },
+    );
+    return () => unsub();
+  }, [usuarioAuth?.uid, isDocenteAutorizadoAtual]);
+
+  // Recarregar /api/bancas com Bearer token sempre que o estado de autenticação ou aceite de termos mudar
+  const chaveAuthBancas = `${usuarioAuth?.uid || 'anon'}|${
+    isDocenteAutorizadoAtual ? 'doc' : 'est'
+  }|${Boolean(alunoTermos?.termos_aceitos)}|${alunoTermos?.matricula || ''}`;
+  const ultimaChaveAuthBancasRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authPronto) return;
+    if (ultimaChaveAuthBancasRef.current === null) {
+      ultimaChaveAuthBancasRef.current = chaveAuthBancas;
+      if (!usuarioAuth) return;
+    } else if (ultimaChaveAuthBancasRef.current === chaveAuthBancas) {
+      return;
+    }
+    ultimaChaveAuthBancasRef.current = chaveAuthBancas;
+    void recarregarBancas();
+  }, [authPronto, chaveAuthBancas, usuarioAuth]);
+
+  const podeLerFirestoreBancas = Boolean(
+    usuarioAuth && (isDocenteAutorizadoAtual || alunoTermos?.termos_aceitos),
+  );
 
   // Escutar avaliações consolidadas oficiais em psof3_avaliacoes_tcc no Firestore (consumido no Portal e Área Docente)
   useEffect(() => {
-    const unsub = escutarTodasAvaliacoesTccFirestore((mapa) => {
-      setMapaAvaliacoesTccFirestore(mapa);
-    });
+    if (!podeLerFirestoreBancas) {
+      setMapaAvaliacoesTccFirestore({});
+      return;
+    }
+    const unsub = escutarTodasAvaliacoesTccFirestore(
+      (mapa) => {
+        setMapaAvaliacoesTccFirestore(mapa);
+      },
+      () => {
+        // Silencia permission-denied antes da autorização/aceite
+      },
+    );
     return () => unsub();
-  }, []);
+  }, [podeLerFirestoreBancas]);
 
   // Escutar todas as sessões de bancas cadastradas no Firestore (para status dos cards e banner ao vivo)
   useEffect(() => {
-    const unsub = escutarTodasSessoesBanca((mapa) => {
-      setMapaSessoesBanca(mapa);
-      const ativas = Object.values(mapa).filter((s) => s.status === 'em_andamento');
-      setSessoesAtivas(ativas);
-    });
+    if (!podeLerFirestoreBancas) {
+      setMapaSessoesBanca({});
+      setSessoesAtivas([]);
+      return;
+    }
+    const unsub = escutarTodasSessoesBanca(
+      (mapa) => {
+        setMapaSessoesBanca(mapa);
+        const ativas = Object.values(mapa).filter((s) => s.status === 'em_andamento');
+        setSessoesAtivas(ativas);
+      },
+      () => {
+        // Silencia permission-denied na visão pública / antes da conclusão dos termos
+      },
+    );
     return () => unsub();
-  }, []);
+  }, [podeLerFirestoreBancas]);
 
   // Escutar a sessão ao vivo da banca do grupo selecionado no Firestore (somente após autorização)
   useEffect(() => {
@@ -2385,6 +2471,10 @@ export function App() {
         mapaSessoesBanca={mapaSessoesBanca}
         carregando={carregando}
         usuarioAutenticado={Boolean(usuarioAuth && isDocenteAutorizadoAtual)}
+        usuarioAtual={usuarioAuth}
+        alunoTermos={alunoTermos}
+        onAlunoTermosAtualizado={setAlunoTermos}
+        onRecarregarBancas={recarregarBancas}
         onIrParaProfessor={() => navegarPara('professor')}
       />
     );

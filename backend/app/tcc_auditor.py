@@ -2785,69 +2785,6 @@ def _sintetizar_parecer_deterministico(
     return parecer, fortes, atencao, blocos
 
 
-def _enriquecer_com_gemini_opcional(
-    avaliacao: AvaliacaoGrupoModel,
-    gemini_api_key: str,
-    gemini_model: str,
-    log_cb: Callable[[str], None] | None = None,
-) -> None:
-    """
-    Se GEMINI_API_KEY estiver configurada no .env, solicita ao modelo Gemini
-    um refinamento qualitativo do parecer técnico mantendo os dados auditados.
-    """
-    if not gemini_api_key.strip():
-        return
-
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
-        f"?key={gemini_api_key.strip()}"
-    )
-    resumo_evidencias = {
-        "projeto": avaliacao.projeto,
-        "tema": avaliacao.tema,
-        "integrantes": avaliacao.integrantes,
-        "p1_total": avaliacao.p1_total,
-        "p2_total": avaliacao.p2_total,
-        "monografia_palavras": avaliacao.auditoria_tecnica.monografia_palavras,
-        "banco_provedor_nuvem": avaliacao.auditoria_tecnica.banco_provedor_nuvem,
-        "deploy_provedor": avaliacao.auditoria_tecnica.deploy_provedor,
-        "usa_localstorage_indevido": avaliacao.auditoria_tecnica.usa_localstorage_indevido,
-        "chaves_localstorage_negocio": avaliacao.auditoria_tecnica.chaves_localstorage_negocio,
-        "sql_tabelas": avaliacao.auditoria_tecnica.sql_tabelas,
-        "sql_inserts_total": avaliacao.auditoria_tecnica.sql_total_registros_inseridos,
-        "sql_atende_min_20": avaliacao.auditoria_tecnica.sql_atende_min_20_por_tabela,
-        "stack": avaliacao.auditoria_tecnica.zip_stack_detectada,
-        "github_diagnostico": avaliacao.auditoria_tecnica.github_diagnostico,
-        "deploy_diagnostico": avaliacao.auditoria_tecnica.deploy_diagnostico,
-        "status_liberacao_nota": avaliacao.status_liberacao_nota,
-        "itens_insuficientes_grupo": avaliacao.itens_insuficientes_grupo,
-    }
-    prompt = (
-        "Você é o Prof. William Devidé Komel, avaliador sênior da banca de TCC do curso Técnico em Desenvolvimento de Sistemas do SENAI Ourinhos (disciplina PSOF3). "
-        "Com base nos dados reais auditados abaixo, escreva um parecer técnico formal, claro, bem dividido em 4 tópicos numerados em Português do Brasil "
-        "destacando: (1) Documentação ABNT, (2) Sistema, Persistência em Banco de Dados vs localStorage e Deploy em Nuvem, (3) Participação no Pilar 4 e (4) Situação de Liberação de Nota (nota >= 50 com item Insuficiente retém a nota até entrega das pendências). "
-        f"Dados auditados: {json.dumps(resumo_evidencias, ensure_ascii=False)}"
-    )
-    try:
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                url,
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-            )
-            if resp.status_code == 200:
-                cand = (resp.json().get("candidates") or [{}])[0]
-                parts = ((cand.get("content") or {}).get("parts") or [{}])
-                texto_llm = (parts[0].get("text") or "").strip()
-                if len(texto_llm) > 80:
-                    avaliacao.parecer_tecnico = texto_llm
-                    avaliacao.usou_llm_gemini = True
-                    if log_cb:
-                        log_cb(f"[{avaliacao.id}] Parecer enriquecido via Gemini ({gemini_model}).")
-    except Exception as exc:
-        if log_cb:
-            log_cb(f"[{avaliacao.id}] Aviso: fallback para parecer determinístico ({exc}).")
-
-
 def _preservar_estado_operacional_anterior(
     avaliacao: AvaliacaoGrupoModel,
     avaliacao_anterior: dict[str, Any] | None,
@@ -3162,9 +3099,13 @@ def auditar_grupo_individual(
     avaliacao.pontos_fortes = fortes
     avaliacao.pontos_atencao = atencao
 
-    # 11. Enriquecimento opcional com Gemini API (Camada 2 estruturada por dimensão)
-    if cfg.gemini_api_key:
-        enriquecer_auditoria_gemini(avaliacao, cfg.gemini_api_key, cfg.gemini_model, log_cb=log_cb)
+    # 11. Enriquecimento opcional com Gemini API (opt-in explícito via USAR_GEMINI_IAG — Política IAG 5.3.2/5.3.3)
+    raw_env = ler_env_bruto()
+    gemini_key_real = raw_env.get("GEMINI_API_KEY", "").strip()
+    if not gemini_key_real and cfg.gemini_api_key and not cfg.gemini_api_key.startswith("•"):
+        gemini_key_real = cfg.gemini_api_key.strip()
+    if cfg.usar_gemini_iag and cfg.gemini_api_key and gemini_key_real:
+        enriquecer_auditoria_gemini(avaliacao, gemini_key_real, cfg.gemini_model, log_cb=log_cb)
 
     # Preservar edições manuais, adiamento de apresentação e histórico se já houver registro salvo anteriormente
     _preservar_estado_operacional_anterior(avaliacao, avaliacao_anterior)

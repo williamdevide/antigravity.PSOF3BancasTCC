@@ -80,7 +80,7 @@ rules_version = '2';
 //
 // 6. Coleção: psof3_avaliacoes_tcc/{docId}
 //    ID do documento: {docId} (igual a id do grupo)
-//    Registros consolidados gerados pelo frontend/backend FastAPI para consulta pública e backup.
+//    Registros consolidados gerados pelo frontend/backend FastAPI para consulta autenticada e backup.
 //    Campos:
 //      - id: string (Obrigatório e igual a docId; 1..128 chars)
 //      - turma, grupo, data_banca, horario, status_avaliacao, status_liberacao_nota: string (<= 64 chars)
@@ -91,6 +91,20 @@ rules_version = '2';
 //      - historico_pendencias: list (<= 200 itens)
 //      - parecer_tecnico: string | null (<= 50000 chars), atualizado_em: string | timestamp | null
 //      - payload_json: string (<= 900000 chars)
+//
+// 7. Coleção: psof3_alunos_termos/{uid}
+//    ID do documento: {uid} (igual ao UID do aluno no Firebase Auth)
+//    Registra o aceite expresso da Política de Acesso, Privacidade (LGPD) e Termos e Condições.
+//    Campos:
+//      - uid: string (Obrigatório e igual ao docId e request.auth.uid; 1..128 chars)
+//      - email: string (Obrigatório, e-mail válido ou vazio; <= 254 chars)
+//      - nome: string (Obrigatório; 2..150 chars)
+//      - matricula: string (Obrigatório, matrícula normalizada; 3..32 chars)
+//      - termos_aceitos: bool (Obrigatório == true na criação/atualização)
+//      - versao_termos: string (Obrigatório; 1..32 chars)
+//      - aceito_em: string | timestamp (Obrigatório; <= 64 chars se string)
+//      - atualizado_em: string | timestamp (Obrigatório; <= 64 chars se string)
+//      - provedor: string (Obrigatório; <= 64 chars)
 //
 // ===============================================================
 
@@ -151,6 +165,13 @@ service cloud.firestore {
       return isProfessorTitular()
         || isPreAuthorizedProfessor()
         || isApprovedInRegistry();
+    }
+
+    // 5. Verifica se o usuário autenticado é um aluno que aceitou a Política de Acesso e Termos (LGPD).
+    function hasAcceptedStudentTerms() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/psof3_alunos_termos/$(request.auth.uid))
+        && get(/databases/$(database)/documents/psof3_alunos_termos/$(request.auth.uid)).data.termos_aceitos == true;
     }
 
     // Verifica se campos imutáveis permaneceram intactos na atualização.
@@ -522,6 +543,56 @@ service cloud.firestore {
         && isValidOptionalNullableString(data, 'payload_json', 900000);
     }
 
+    // Valida o documento da coleção psof3_alunos_termos.
+    function isValidAlunoTermos(data, uid) {
+      return data.keys().hasOnly([
+          'uid',
+          'email',
+          'nome',
+          'matricula',
+          'termos_aceitos',
+          'versao_termos',
+          'aceito_em',
+          'atualizado_em',
+          'provedor'
+        ])
+        && data.keys().hasAll([
+          'uid',
+          'email',
+          'nome',
+          'matricula',
+          'termos_aceitos',
+          'versao_termos',
+          'aceito_em',
+          'atualizado_em',
+          'provedor'
+        ])
+        && uid is string
+        && uid.size() > 0
+        && uid.size() <= 128
+        && data.uid is string
+        && data.uid == uid
+        && data.email is string
+        && (data.email == '' || isValidEmail(data.email))
+        && data.email.size() <= 254
+        && data.nome is string
+        && data.nome.size() >= 2
+        && data.nome.size() <= 150
+        && data.matricula is string
+        && data.matricula.size() >= 3
+        && data.matricula.size() <= 32
+        && data.termos_aceitos is bool
+        && data.versao_termos is string
+        && data.versao_termos.size() >= 1
+        && data.versao_termos.size() <= 32
+        && data.aceito_em != null
+        && isValidOptionalDateOrTimestamp(data, 'aceito_em')
+        && data.atualizado_em != null
+        && isValidOptionalDateOrTimestamp(data, 'atualizado_em')
+        && data.provedor is string
+        && data.provedor.size() <= 64;
+    }
+
     // ===============================================================
     // 1. Coleção: psof3_docentes_autorizados (Registro de Autorização)
     // ===============================================================
@@ -582,7 +653,7 @@ service cloud.firestore {
     // ===============================================================
     // 2. Coleção: psof3_sessoes_banca (Sessões e Cronômetro Ao Vivo)
     // ===============================================================
-    // Leitura: Pública e aberta para o Portal Público dos Alunos e painel ao vivo.
+    // Leitura: Restrita a docentes autorizados ou alunos autenticados com aceite de termos (LGPD).
     // Criação: Exclusiva do Professor Titular, com validação estrita de esquema e status.
     // Atualização:
     //   - Professor Titular: atualização completa validada mantendo status permitido;
@@ -591,7 +662,7 @@ service cloud.firestore {
     //     impedindo remoção de registros prévios ou inclusão de UID de terceiros.
     // Exclusão: Exclusiva do Professor Titular.
     match /psof3_sessoes_banca/{grupoId} {
-      allow read: if true;
+      allow read: if isAuthorizedDocente() || hasAcceptedStudentTerms();
 
       allow create: if isProfessorTitular()
         && isValidSessaoBanca(request.resource.data);
@@ -699,10 +770,10 @@ service cloud.firestore {
     // ===============================================================
     // 5. Coleção: psof3_analises_automaticas (Auditoria Automática)
     // ===============================================================
-    // Leitura: Pública e aberta para consulta das análises prévias do TCC.
+    // Leitura: Restrita a docentes autorizados ou alunos autenticados com aceite de termos (LGPD).
     // Criação/Atualização/Exclusão: Exclusiva do Professor Titular.
     match /psof3_analises_automaticas/{grupoId} {
-      allow read: if true;
+      allow read: if isAuthorizedDocente() || hasAcceptedStudentTerms();
       allow create, update: if isProfessorTitular()
         && isValidAnaliseAutomatica(request.resource.data, grupoId);
       allow delete: if isProfessorTitular();
@@ -711,12 +782,31 @@ service cloud.firestore {
     // ===============================================================
     // 6. Coleção: psof3_avaliacoes_tcc (Histórico e Registros Gerais)
     // ===============================================================
-    // Leitura: Pública e aberta para consulta e geração de relatórios.
+    // Leitura: Restrita a docentes autorizados ou alunos autenticados com aceite de termos (LGPD).
     // Criação/Atualização/Exclusão: Exclusiva do Professor Titular.
     match /psof3_avaliacoes_tcc/{docId} {
-      allow read: if true;
+      allow read: if isAuthorizedDocente() || hasAcceptedStudentTerms();
       allow create, update: if isProfessorTitular()
         && isValidAvaliacaoTcc(request.resource.data, docId);
+      allow delete: if isProfessorTitular();
+    }
+
+    // ===============================================================
+    // 7. Coleção: psof3_alunos_termos (Aceite LGPD & Termos dos Alunos)
+    // ===============================================================
+    // Leitura: Professor Titular ou o próprio aluno autenticado ({uid}).
+    // Criação/Atualização: Exclusiva do próprio aluno ({uid}), exigindo uid == auth.uid e termos_aceitos == true.
+    // Exclusão: Exclusiva do Professor Titular.
+    match /psof3_alunos_termos/{uid} {
+      allow read: if isProfessorTitular()
+        || (isAuthenticated() && request.auth.uid == uid);
+
+      allow create, update: if isAuthenticated()
+        && request.auth.uid == uid
+        && isValidAlunoTermos(request.resource.data, uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.termos_aceitos == true;
+
       allow delete: if isProfessorTitular();
     }
 

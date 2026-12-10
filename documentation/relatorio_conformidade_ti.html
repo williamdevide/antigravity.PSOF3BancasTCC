@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Relatório de Conformidade e Viabilidade — Avaliador de Bancas TCC (PSOF3)</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 7.5mm 9.5mm 7.5mm 9.5mm;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: "Segoe UI", Arial, sans-serif;
+      color: #1e293b;
+      background: #ffffff;
+      line-height: 1.26;
+      font-size: 8.1pt;
+      margin: 0;
+      padding: 0;
+    }
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 0;
+    }
+    .header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 65%, #991b1b 100%);
+      color: #ffffff;
+      padding: 11px 16px;
+      border-radius: 7px;
+      margin-bottom: 7px;
+      border-bottom: 3px solid #dc2626;
+    }
+    .badge {
+      display: inline-block;
+      background: rgba(220, 38, 38, 0.25);
+      border: 1px solid rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+      font-size: 7.1pt;
+      font-weight: 700;
+      padding: 1.5px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.35px;
+      text-transform: uppercase;
+    }
+    .header h1 {
+      margin: 4px 0 2px 0;
+      font-size: 13.4pt;
+      font-weight: 700;
+      line-height: 1.18;
+    }
+    .header p {
+      margin: 0;
+      color: #cbd5e1;
+      font-size: 8.3pt;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 3px 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 6px 10px;
+      margin-bottom: 7px;
+      font-size: 8.1pt;
+    }
+    .meta-grid strong {
+      color: #0f172a;
+    }
+    .ok-box {
+      background: #f0fdf4;
+      border-left: 4px solid #16a34a;
+      border-top: 1px solid #bbf7d0;
+      border-right: 1px solid #bbf7d0;
+      border-bottom: 1px solid #bbf7d0;
+      border-radius: 6px;
+      padding: 6px 10px;
+      margin: 6px 0 8px 0;
+      font-size: 8.1pt;
+      color: #14532d;
+    }
+    .ok-box strong {
+      color: #166534;
+    }
+    .alert-box {
+      background: #fffbeb;
+      border-left: 4px solid #d97706;
+      border-top: 1px solid #fde68a;
+      border-right: 1px solid #fde68a;
+      border-bottom: 1px solid #fde68a;
+      border-radius: 6px;
+      padding: 6px 10px;
+      margin: 5px 0 7px 0;
+      font-size: 8pt;
+      color: #78350f;
+    }
+    .alert-box strong {
+      color: #92400e;
+    }
+    h2 {
+      color: #0f172a;
+      font-size: 10.2pt;
+      border-bottom: 2px solid #dc2626;
+      padding-bottom: 2px;
+      margin: 8px 0 4px 0;
+      page-break-after: avoid;
+      break-after: avoid;
+    }
+    h3 {
+      color: #1e293b;
+      font-size: 9pt;
+      margin: 6px 0 3px 0;
+      page-break-after: avoid;
+      break-after: avoid;
+    }
+    p, li {
+      margin: 0 0 2.8px 0;
+    }
+    ul, ol {
+      padding-left: 16px;
+      margin: 2px 0 4px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 4px 0 7px 0;
+      font-size: 7.75pt;
+      page-break-inside: auto;
+    }
+    tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    th {
+      background: #0f172a;
+      color: #ffffff;
+      text-align: left;
+      padding: 4px 6px;
+      font-weight: 600;
+      border: 1px solid #0f172a;
+    }
+    td {
+      padding: 3.8px 6px;
+      border: 1px solid #cbd5e1;
+      vertical-align: top;
+    }
+    tr:nth-child(even) td {
+      background: #f8fafc;
+    }
+    .status-ok {
+      display: inline-block;
+      background: #dcfce7;
+      color: #166534;
+      font-weight: 700;
+      font-size: 7.1pt;
+      padding: 1px 5px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .status-warn {
+      display: inline-block;
+      background: #fef3c7;
+      color: #92400e;
+      font-weight: 700;
+      font-size: 7.1pt;
+      padding: 1px 5px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .status-crit {
+      display: inline-block;
+      background: #fee2e2;
+      color: #991b1b;
+      font-weight: 700;
+      font-size: 7.1pt;
+      padding: 1px 5px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    code {
+      font-family: Consolas, monospace;
+      background: #f1f5f9;
+      padding: 0.5px 3px;
+      border-radius: 3px;
+      font-size: 7.5pt;
+      color: #0f172a;
+    }
+    .security-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 5px;
+      margin: 4px 0 7px 0;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .sec-card {
+      border: 1px solid #e2e8f0;
+      border-left: 4px solid #0f172a;
+      border-radius: 5px;
+      padding: 5px 8px;
+      background: #f8fafc;
+      font-size: 7.8pt;
+    }
+    .sec-card.done {
+      border-left-color: #16a34a;
+      background: #f0fdf4;
+    }
+    .sec-card strong {
+      display: block;
+      color: #0f172a;
+      margin-bottom: 1.5px;
+    }
+    .wave-card {
+      border: 1px solid #e2e8f0;
+      border-left: 4px solid #dc2626;
+      border-radius: 5px;
+      padding: 5.5px 9px;
+      background: #ffffff;
+      margin-bottom: 5px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .wave-card.done {
+      border-left-color: #16a34a;
+      background: #f0fdf4;
+    }
+    .wave-card h3 {
+      margin: 0 0 2.5px 0;
+      color: #991b1b;
+    }
+    .wave-card.done h3 {
+      color: #166534;
+    }
+    .page-break {
+      page-break-before: always;
+      break-before: page;
+    }
+    .footer {
+      margin-top: 7px;
+      padding-top: 5px;
+      border-top: 1px solid #cbd5e1;
+      font-size: 7.4pt;
+      color: #64748b;
+      text-align: center;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <span class="badge">SENAI-SP • Unidade 794 (Ourinhos) • Pós-Onda 1 Concluída e Verificada • GSTI &amp; Coordenação</span>
+      <h1>Relatório Técnico de Viabilidade, Segurança e Conformidade Normativa</h1>
+      <p>Projeto: Central de Agentes Inteligentes SENAI — Avaliador e Gestor de Bancas de TCC (PSOF3 • Rubricas MSEP)</p>
+    </div>
+
+    <div class="meta-grid">
+      <div><strong>Versão Avaliada:</strong> <code>v1.1.0</code> (Piloto Educacional — Onda 1 Concluída)</div>
+      <div><strong>Data da Auditoria / Verificação:</strong> 10/12/2026</div>
+      <div><strong>Responsável Técnico:</strong> Prof. William Devidé Komel</div>
+      <div><strong>Escopo:</strong> Téc. em Dev. de Sistemas (I2DEV-A &amp; I2DEV-B • 25 bancas)</div>
+      <div style="grid-column: span 2;">
+        <strong>Normas de Referência:</strong> PSI v.05 (25/02/2021 — CGSI/GSTI) e Política de Uso de IAG na Educação do SENAI-SP (1ª Edição — Dez/2025)
+      </div>
+    </div>
+
+    <h2>1. Sumário Executivo e Síntese Pós-Onda 1</h2>
+    <p>
+      Este relatório apresenta à <strong>Gerência Sênior de Tecnologia da Informação (GSTI)</strong> e à
+      <strong>Coordenação Pedagógica</strong> a arquitetura, os controles implementados na
+      <strong>Onda 1 (Hardening Técnico + Cadastro/Login Discente LGPD + Termos e Condições + Transparência IAG)</strong>
+      e o confronto normativo do sistema <strong>Avaliador e Gestor de Bancas de TCC (<code>antigravity.PSOF3BancasTCC</code>)</strong>
+      da Escola SENAI Ourinhos (Unidade 794).
+    </p>
+    <div class="ok-box">
+      <strong>Onda 1 Concluída e Validada (10/12/2026):</strong> Todos os 4 achados de aplicação (<strong>ACH-01, ACH-02, ACH-03 e ACH-06</strong>)
+      foram corrigidos e verificados: backend <em>fail-closed</em> com Bearer Token em rotas administrativas/arquivos, criptografia
+      <strong>Fernet</strong> no <code>.env</code>, mascaramento de chave API, coleção <code>psof3_alunos_termos/{uid}</code> com trava LGPD no Firestore,
+      isolamento individual por matrícula no Portal dos Alunos, remoção da função legada Gemini e selos IAG 5.3.2/5.3.3.
+      Verificação: <code>pytest</code> <strong>20/20 aprovados</strong>, <code>oxlint</code> <strong>0 erros</strong>, <code>vite build</code> <strong>OK</strong>.
+    </div>
+    <div class="alert-box">
+      <strong>Pendências Remanescentes (Ondas 2 e 3):</strong> Permanecem abertos para deliberação da GSTI os itens de infraestrutura e
+      identidade corporativa (<strong>ACH-04</strong>: migração da VM Oracle <code>147.15.2.73</code>, Firebase externo e contas pessoais para nuvem
+      SENAI-SP + Entra ID/Meu Senai) e o desacoplamento de repositório (<strong>ACH-05</strong>: <code>./tcc/</code> e <code>avaliacoes.json</code> —
+      78 arquivos mantidos no Git para o auto-deploy atual da VM — e token OAuth em <code>.git/config</code> local).
+    </div>
+
+    <h2>2. Caracterização Técnica: Motor Determinístico vs. Uso de IAG</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 20%;">Critério</th>
+          <th style="width: 40%;">Camada 1 — Motor Determinístico (Padrão em Produção)</th>
+          <th style="width: 40%;">Camada 2 — IAG Opcional (<code>USAR_GEMINI_IAG=false</code> padrão)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Implementação</strong></td>
+          <td><code>backend/app/tcc_auditor.py</code> e <code>auditoria_profunda.py</code> (Python + FastAPI)</td>
+          <td><code>enriquecer_auditoria_gemini()</code> em <code>backend/app/auditoria_profunda.py</code></td>
+        </tr>
+        <tr>
+          <td><strong>Funcionamento</strong></td>
+          <td>Regras fixas para 14 seções ABNT, 9 regras XML/DOCX, DDL/DML <code>.sql</code>, análise estática <code>.zip</code>, slides <code>.pptx</code>, GitHub API e ping HTTP</td>
+          <td>Síntese qualitativa estruturada em JSON a partir da Camada 1, executada apenas mediante <em>opt-in</em> explícito (<code>USAR_GEMINI_IAG=true</code> + chave)</td>
+        </tr>
+        <tr>
+          <td><strong>Dados Enviados à IAG</strong></td>
+          <td><strong>Zero envio a LLMs</strong> (execução 100% determinística)</td>
+          <td>Apenas métricas técnicas anonimizadas (projeto, tema, scores ABNT/SQL/CRUD) — <strong>função legada</strong> <code>_enriquecer_com_gemini_opcional</code> <strong>removida</strong></td>
+        </tr>
+        <tr>
+          <td><strong>Autonomia Decisória</strong></td>
+          <td>Apenas sugere pré-notas para Pilares 1 e 2; itens <code>3.1</code> e <code>3.2</code> iniciam <code>0.0 (Pendente)</code></td>
+          <td><strong>Zero autonomia decisória</strong> — gera rascunho de parecer revisado e validado soberanamente pela banca docente</td>
+        </tr>
+        <tr>
+          <td><strong>Transparência e QA</strong></td>
+          <td colspan="2">Selos IAG (5.3.2/5.3.3) no Portal, Termos, Ficha MSEP PDF e Dossiê PDF/MD; <code>promptHistory.md</code> (Sessões 1–44) e <strong>20 testes <code>pytest</code></strong></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Controles de Segurança, Privacidade LGPD e Qualidade Implementados</h2>
+    <div class="security-grid">
+      <div class="sec-card done">
+        <strong>Firestore Rules + Termo Discente LGPD (821 linhas)</strong>
+        <code>firestore.rules</code> aplica <em>Default Deny</em>, papéis docentes e nova coleção <code>psof3_alunos_termos/{uid}</code> (<code>isValidAlunoTermos</code>). Leitura de sessões, análises e avaliações restrita a <code>isAuthorizedDocente() || hasAcceptedStudentTerms()</code>.
+      </div>
+      <div class="sec-card done">
+        <strong>Backend Fail-Closed, Fernet e Sanitização LGPD</strong>
+        <code>validar_permissao_docente_backend()</code> é <em>fail-closed</em> por padrão; <code>crypto_utils.py</code> cifra segredos com <strong>Fernet</strong> (<code>enc:fernet:</code>); <code>GET /api/config</code> e <code>/api/arquivos/*</code> exigem Bearer; <code>GET /api/bancas</code> sanitiza PII/notas por identidade.
+      </div>
+      <div class="sec-card done">
+        <strong>Portal Discente com Cadastro, Termos e Isolamento</strong>
+        <code>ModalAcessoAluno.tsx</code> e <code>alunoAuth.ts</code> exigem matrícula e aceite expresso (PSI v.05, LGPD, IAG). Visitantes veem apenas cronograma público; aluno logado desbloqueia exclusivamente o card da própria matrícula e critérios MSEP.
+      </div>
+      <div class="sec-card">
+        <strong>Integridade, Uploads Seguros e 20 Testes Automatizados</strong>
+        Whitelist de 11 extensões (<code>200 MB</code>), anti-<em>path traversal</em>, <code>threading.RLock()</code>, escrita atômica + <code>avaliacoes.backup.json</code>, consenso multi-avaliador, trava <code>banca_realizada</code> e <strong>20 testes <code>pytest</code> aprovados</strong>.
+      </div>
+    </div>
+
+    <div class="page-break"></div>
+
+    <h2>4. Achados da Auditoria Interna e Situação Pós-Onda 1</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 8%;">ID</th>
+          <th style="width: 15%;">Situação</th>
+          <th style="width: 52%;">Achado Técnico e Evidência Verificada Pós-Onda 1</th>
+          <th style="width: 25%;">Norma / Cláusula</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>ACH-01</strong></td>
+          <td><span class="status-ok">RESOLVIDO (Onda 1)</span></td>
+          <td><strong>Privacidade LGPD e Portal Discente:</strong> <code>_sanitizar_banca_por_identidade()</code> em <code>GET /api/bancas</code>/<code>{id}</code>; <code>psof3_alunos_termos/{uid}</code> + <code>hasAcceptedStudentTerms()</code> no Firestore; isolamento por matrícula no <code>StudentLandingPage.tsx</code> e <code>ModalAcessoAluno.tsx</code>.</td>
+          <td>PSI <strong>5.4.1, 5.4.5, 5.4.5.2.3</strong> • LGPD • IAG <strong>5.7.1, 6.6</strong></td>
+        </tr>
+        <tr>
+          <td><strong>ACH-02</strong></td>
+          <td><span class="status-ok">RESOLVIDO (Onda 1)</span></td>
+          <td><strong>Proteção de Arquivos de TCCs:</strong> Bearer Token docente exigido em <code>GET /api/arquivos/arvore</code>, <code>/visualizar</code>, <code>/raw</code>, <code>GET /api/bancas/{id}/arquivos</code> e <code>GET /api/bancas/{id}/revisados</code> (<code>main.py</code>).</td>
+          <td>PSI <strong>5.3, 5.4.5, 5.7.2</strong> • OWASP <strong>A01</strong></td>
+        </tr>
+        <tr>
+          <td><strong>ACH-03</strong></td>
+          <td><span class="status-ok">RESOLVIDO (Onda 1)</span></td>
+          <td><strong>Fail-Closed, Mascaramento e Fernet:</strong> Auth <em>fail-closed</em> por padrão fora do <code>pytest</code>; <code>GET /api/config</code> protegido por Bearer e com <code>gemini_api_key</code> mascarada (<code>••••••••</code>); segredos cifrados com Fernet em <code>.env</code> (<code>crypto_utils.py</code>).</td>
+          <td>PSI <strong>5.6.2, 6.2</strong> • OWASP <strong>A02, A04, A10</strong></td>
+        </tr>
+        <tr>
+          <td><strong>ACH-04</strong></td>
+          <td><span class="status-warn">ALTO (Onda 2)</span></td>
+          <td><strong>Infraestrutura Externa e Contas Pessoais:</strong> VM Oracle (<code>147.15.2.73</code>), Firebase externo e login com <code>@gmail.com</code>/<code>@hotmail.com</code> aguardam migração para nuvem SENAI-SP e Entra ID/Meu Senai. <em>Mitigação:</em> <code>USAR_GEMINI_IAG=false</code> padrão.</td>
+          <td>PSI <strong>5.4.4, 6.2, 6.3</strong> • IAG <strong>4.1, 4.3, 5.6.6</strong></td>
+        </tr>
+        <tr>
+          <td><strong>ACH-05</strong></td>
+          <td><span class="status-warn">PARCIAL (Onda 2)</span></td>
+          <td><strong>Dados e Token no Git:</strong> <code>GITHUB_TOKEN</code> no <code>.env</code> cifrado com Fernet; porém, <code>./tcc/</code>, <code>avaliacoes.json</code> e <code>downloads_relatorios/</code> (78 arquivos) permanecem no Git para o auto-deploy atual da VM, e <code>.git/config</code> retém token OAuth.</td>
+          <td>PSI <strong>5.4.5, 5.7.2, 6.2.3</strong> • LGPD</td>
+        </tr>
+        <tr>
+          <td><strong>ACH-06</strong></td>
+          <td><span class="status-ok">RESOLVIDO (Onda 1)*</span></td>
+          <td><strong>Higienização e Transparência IAG:</strong> Função legada <code>_enriquecer_com_gemini_opcional()</code> removida; gate <code>USAR_GEMINI_IAG</code> ativo; selos IAG 5.3.2/5.3.3 no Portal, Ficha MSEP PDF e Dossiê PDF/MD. <em>(*Certificados 5.10.1 na Onda 3).</em></td>
+          <td>Política IAG <strong>5.3.2, 5.3.3, 5.7.1, 5.10.1</strong></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>5. Matriz de Conformidade Normativa (Atualizada Pós-Onda 1)</h2>
+
+    <h3>5.1. Confronto com a PSI v.05 (SESI-SP / SENAI-SP — Publicação 25/02/2021)</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 22%;">Cláusula PSI v.05</th>
+          <th style="width: 27%;">Requisito da Norma</th>
+          <th style="width: 15%;">Situação</th>
+          <th style="width: 36%;">Evidência / Lacuna Remanescente</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>5.3.1 (Integridade)</strong></td>
+          <td>Documentação de necessidade, justificativa e finalidade</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>Documentado em <code>README.md</code>, <code>promptHistory.md</code> (Sessões 1–44) e pasta <code>/regras</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>5.3.2 (Trilhas de Auditoria)</strong></td>
+          <td>Logs com autor, modificações, data/hora, meio e dispositivo</td>
+          <td><span class="status-warn">Parcial</span></td>
+          <td>Registra autor, data/hora e aceite em <code>psof3_alunos_termos</code>; falta IP/dispositivo em trilha imutável no backend.</td>
+        </tr>
+        <tr>
+          <td><strong>5.4.1 / 5.4.2 (LGPD)</strong></td>
+          <td>Cumprimento da Lei 13.709/18 e controle sobre dados pessoais</td>
+          <td><span class="status-warn">Parcial (Onda 1 OK)</span></td>
+          <td>Login discente, termos LGPD e sanitização por matrícula concluídos; falta remover <code>./tcc/</code> do Git (Onda 2).</td>
+        </tr>
+        <tr>
+          <td><strong>5.4.4 (Contratos)</strong></td>
+          <td>Cláusulas contratuais de privacidade com terceiros/nuvem</td>
+          <td><span class="status-crit">Não Conforme</span></td>
+          <td>VM Oracle pessoal e Firebase externo sem vínculo contratual institucional SENAI-SP (ACH-04 / Onda 2).</td>
+        </tr>
+        <tr>
+          <td><strong>5.4.5 / 5.4.5.2.3 (Sigilo)</strong></td>
+          <td>Classificação de informações e bloqueio de acesso indevido</td>
+          <td><span class="status-warn">Parcial (App OK)</span></td>
+          <td>Portal, APIs e Firestore bloqueiam acesso indevido; apenas o versionamento de <code>./tcc/</code> segue para Onda 2 (ACH-05).</td>
+        </tr>
+        <tr>
+          <td><strong>5.5.2 / 5.5.3 (Disponib.)</strong></td>
+          <td>Qualidade operacional e Plano de Recuperação de Desastres</td>
+          <td><span class="status-warn">Parcial</span></td>
+          <td>Escrita atômica + backup espelhado + Firestore; sem plano formal de DR em nuvem corporativa.</td>
+        </tr>
+        <tr>
+          <td><strong>5.6.2 (Criptografia)</strong></td>
+          <td>Mecanismos criptográficos na guarda e transmissão</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>TLS/HTTPS, JWT, backend <em>fail-closed</em>, mascaramento de API key e <strong>Fernet</strong> em repouso no <code>.env</code> (ACH-03).</td>
+        </tr>
+        <tr>
+          <td><strong>5.7.2 / 5.7.3 (Prop. Int.)</strong></td>
+          <td>Titularidade institucional e proibição de divulgação sem aval</td>
+          <td><span class="status-warn">Parcial</span></td>
+          <td>Produção institucional SENAI-SP, porém hospedada em conta GitHub pessoal com <code>./tcc/</code> rastreado (ACH-05).</td>
+        </tr>
+        <tr>
+          <td><strong>6.2 (Login e Senha)</strong></td>
+          <td>Credenciais individuais, intransferíveis e corporativas</td>
+          <td><span class="status-warn">Parcial</span></td>
+          <td>Termos exigem credencial individual; aguarda SSO Entra ID/Meu Senai e rotação do token OAuth em <code>.git/config</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>6.3 / 7 (Ativos e Monit.)</strong></td>
+          <td>Uso de ativos homologados sob governança/monitoramento da TI</td>
+          <td><span class="status-crit">Não Conforme</span></td>
+          <td>Execução em servidor externo particular fora da visibilidade e monitoramento da GSTI (ACH-04 / Onda 2).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="page-break"></div>
+
+    <h3>5.2. Confronto com a Política de Uso de IAG na Educação do SENAI-SP (Dez/2025)</h3>
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 22%;">Item da Política IAG</th>
+          <th style="width: 27%;">Requisito da Norma</th>
+          <th style="width: 15%;">Situação</th>
+          <th style="width: 36%;">Evidência / Lacuna Remanescente</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>4.1 / 4.2 (Homologação)</strong></td>
+          <td>Apenas ferramentas preconizadas/homologadas pela GSTI</td>
+          <td><span class="status-warn">Parcial (Onda 2)</span></td>
+          <td>Camada 2 (Gemini) desativada por padrão (<code>USAR_GEMINI_IAG=false</code>), operando em modo 100% determinístico até aval da GSTI.</td>
+        </tr>
+        <tr>
+          <td><strong>4.3 / 5.6.6 (Contas)</strong></td>
+          <td>Acesso exclusivo via Google Workspace for Education ou Microsoft Enterprise</td>
+          <td><span class="status-warn">Parcial (Onda 2)</span></td>
+          <td>Sem chamadas IAG no modo padrão; se habilitada em produção, exige endpoint corporativo homologado (ACH-04).</td>
+        </tr>
+        <tr>
+          <td><strong>5.2 (Supervisão Humana)</strong></td>
+          <td>Decisão pedagógica e autoria final sempre humanas</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>Itens <code>3.1</code>/<code>3.2</code> iniciam bloqueados (<code>0.0</code>); notas e pareceres são revisados e validados pela banca docente.</td>
+        </tr>
+        <tr>
+          <td><strong>5.3.2 / 5.3.3 (Transparência)</strong></td>
+          <td>Declaração visível de ferramenta/finalidade e aviso aos alunos</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>Selos e textos explícitos no Portal, <code>ModalAcessoAluno.tsx</code>, Ficha MSEP (PDF) e Dossiê Analítico (PDF/MD) (ACH-06).</td>
+        </tr>
+        <tr>
+          <td><strong>5.6.5 / 5.7.1 (LGPD IAG)</strong></td>
+          <td>Vedada inserção de nomes/dados pessoais; anonimização obrigatória</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>Função legada com <code>integrantes</code> removida; <code>enriquecer_auditoria_gemini()</code> envia só métricas técnicas anonimizadas.</td>
+        </tr>
+        <tr>
+          <td><strong>5.8 / 5.9 (Viés/Equidade)</strong></td>
+          <td>Mitigação de vieses e acesso equitativo na infraestrutura escolar</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>Rubricas MSEP objetivas com revisão humana plural; interface web responsiva compatível com laboratórios da escola.</td>
+        </tr>
+        <tr>
+          <td><strong>5.10.1 (Formação)</strong></td>
+          <td>Curso obrigatório <em>"Ética na Inteligência Artificial"</em> (SENAI Online)</td>
+          <td><span class="status-warn">A Comprovar</span></td>
+          <td>Formalizar registro de conclusão dos docentes usuários junto à Coordenação Pedagógica (Onda 3).</td>
+        </tr>
+        <tr>
+          <td><strong>6.5 / 6.8 (Avaliação/Doc.)</strong></td>
+          <td>Apoio à avaliação e relatórios com validação humana rigorosa</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>Gera pré-análise técnica e perguntas de arguição; emissão final de fichas e atas é 100% validada pelos docentes.</td>
+        </tr>
+        <tr>
+          <td><strong>6.6 (Dados Educacionais)</strong></td>
+          <td>Vedado expor ranking ou comparativo público de alunos</td>
+          <td><span class="status-ok">Conforme</span></td>
+          <td>Visitante vê apenas cronograma público; aluno autenticado consulta somente o próprio grupo e critérios individuais MSEP (ACH-01).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>6. Plano de Adequação em 3 Ondas — Status Atualizado e Encaminhamentos</h2>
+
+    <div class="wave-card done">
+      <h3>Onda 1 — Hardening Técnico, LGPD Discente e Transparência IAG (CONCLUÍDA E VERIFICADA • 10/12/2026)</h3>
+      <ul>
+        <li><strong>APIs Fail-Closed e Fernet (ACH-02, ACH-03):</strong> <code>validar_permissao_docente_backend()</code> em modo <em>fail-closed</em> por padrão; Bearer docente em <code>GET /api/config</code>, <code>/api/arquivos/*</code>, <code>/api/bancas/{id}/arquivos</code> e <code>/revisados</code>; <code>gemini_api_key</code> mascarada (<code>••••••••</code>) e segredos <code>.env</code> cifrados com <strong>Fernet</strong> (<code>crypto_utils.py</code>).</li>
+        <li><strong>Portal Discente LGPD e Firestore (ACH-01):</strong> Fluxo completo de cadastro/login e aceite de termos (<code>ModalAcessoAluno.tsx</code>, <code>alunoAuth.ts</code>, <code>psof3_alunos_termos/{uid}</code>); trava <code>hasAcceptedStudentTerms()</code> no <code>firestore.rules</code>; sanitização de <code>GET /api/bancas</code> e isolamento exclusivo por matrícula no <code>StudentLandingPage.tsx</code>.</li>
+        <li><strong>Higienização IAG e QA (ACH-06):</strong> Função legada <code>_enriquecer_com_gemini_opcional()</code> removida; Camada 2 desativada por padrão (<code>USAR_GEMINI_IAG=false</code>); avisos IAG 5.3.2/5.3.3 no Portal, Ficha MSEP PDF e Dossiê PDF/MD. <strong>Validação executada:</strong> <code>pytest</code> <strong>20/20 passed (17.56s)</strong>, <code>oxlint</code> <strong>0 errors</strong>, <code>vite build</code> <strong>2.122 módulos (3.49s)</strong>.</li>
+      </ul>
+    </div>
+
+    <div class="wave-card">
+      <h3>Onda 2 — Infraestrutura Corporativa, Repositório e Identidade (Pendente • Deliberação da GSTI)</h3>
+      <ul>
+        <li><strong>Hospedagem e Banco Homologados (ACH-04 • PSI 5.4.4 / 6.3):</strong> Migrar VM Oracle (<code>147.15.2.73</code>) e Firebase externo para nuvem corporativa SENAI-SP (Azure/GCP institucional com backup gerenciado e plano de DR).</li>
+        <li><strong>Identidade Única Corporativa (ACH-04 • PSI 6.2 / IAG 4.3):</strong> Substituir contas pessoais (<code>@gmail.com</code>/<code>@hotmail.com</code>) por <strong>Microsoft Entra ID</strong> (<code>@docente.senai.br</code> / <code>@aluno.senai.br</code>) ou <strong>Google Workspace for Education (Portal Meu Senai)</strong>.</li>
+        <li><strong>Desacoplamento de <code>./tcc/</code> no Git e Rotação de Token (ACH-05 • PSI 5.4.5 / 5.7.2):</strong> Migrar o código para repositório institucional privado, desacoplar <code>./tcc/</code>, <code>avaliacoes.json</code> e <code>downloads_relatorios/</code> (78 arquivos mantidos no repo para o auto-deploy atual da VM) e rotacionar o token OAuth em <code>.git/config</code>.</li>
+        <li><strong>Definição sobre IAG em Produção (IAG 4.1 / 5.6.6):</strong> Deliberar entre conectar a Camada 2 a endpoint corporativo homologado ou manter o sistema em <strong>Modo 100% Determinístico (<code>USAR_GEMINI_IAG=false</code>)</strong>.</li>
+      </ul>
+    </div>
+
+    <div class="wave-card">
+      <h3>Onda 3 — Governança Pedagógica (Em Andamento • Coordenação Pedagógica • Unidade 794)</h3>
+      <ul>
+        <li>Protocolar este relatório na Coordenação Pedagógica (IAG 5.3.4) e arquivar certificados do curso obrigatório <em>"Ética na Inteligência Artificial"</em> (IAG 5.10.1). O termo de ciência discente (IAG 5.3.3 / LGPD) já se encontra operacionalizado diretamente no Portal dos Alunos via <code>ModalAcessoAluno.tsx</code>.</li>
+      </ul>
+    </div>
+
+    <div class="footer">
+      Escola SENAI Ourinhos (Unidade 794) • Projeto <code>antigravity.PSOF3BancasTCC</code> v1.1.0 • Relatório de Auditoria e Conformidade Normativa (Pós-Onda 1 • PSI v.05 &amp; Política de IAG Dez/2025)
+    </div>
+  </div>
+</body>
+</html>

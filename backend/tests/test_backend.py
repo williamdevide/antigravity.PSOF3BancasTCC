@@ -1404,6 +1404,373 @@ function ga_db_remove_row(string $name, int $id): void {
     assert not any(".example.php" in a for a in det.zip_alertas_seguranca)
 
 
+def test_fernet_criptografia_e_mascaramento_config(tmp_path, monkeypatch):
+    """Valida criptografia Fernet no .env, mascaramento de gemini_api_key e preservação ao reenviar máscara."""
+    from backend.app import config_manager as cfg_mgr
+    from backend.app import crypto_utils
+    from backend.app.models import ConfigEnvModel
+
+    chave_tmp = tmp_path / "data" / ".secret.key"
+    monkeypatch.setattr(crypto_utils, "obter_caminho_chave_fernet", lambda: chave_tmp)
+    monkeypatch.setattr(cfg_mgr, "obter_raiz_projeto", lambda: tmp_path)
+
+    # 1. Criptografia Fernet isolada
+    cifrado = crypto_utils.criptografar_segredo("AIzaSySecretKeyTest123")
+    assert cifrado.startswith("enc:fernet:")
+    assert "AIzaSySecretKeyTest123" not in cifrado
+    assert crypto_utils.criptografar_segredo(cifrado) == cifrado  # idempotente
+    assert crypto_utils.descriptografar_segredo(cifrado) == "AIzaSySecretKeyTest123"
+    assert crypto_utils.descriptografar_segredo("plain_legacy_value") == "plain_legacy_value"
+    assert chave_tmp.exists()
+
+    # 2. salvar_env cifra GEMINI_API_KEY e GITHUB_TOKEN no .env e usa USAR_GEMINI_IAG=false por padrão
+    cfg_ini = ConfigEnvModel(
+        gemini_api_key="AIzaSyChaveRealParaCriptografar",
+        usar_gemini_iag=False,
+    )
+    cfg_mgr.salvar_env(cfg_ini, novo_github_token="ghp_TokenSecretoGitHub12345")
+
+    conteudo_env = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "AIzaSyChaveRealParaCriptografar" not in conteudo_env
+    assert "ghp_TokenSecretoGitHub12345" not in conteudo_env
+    assert "GEMINI_API_KEY=enc:fernet:" in conteudo_env
+    assert "GITHUB_TOKEN=enc:fernet:" in conteudo_env
+    assert "USAR_GEMINI_IAG=false" in conteudo_env
+
+    # 3. ler_env_bruto descriptografa para uso interno, enquanto ler_env() mascara
+    bruto = cfg_mgr.ler_env_bruto()
+    assert bruto["GEMINI_API_KEY"] == "AIzaSyChaveRealParaCriptografar"
+    assert bruto["GITHUB_TOKEN"] == "ghp_TokenSecretoGitHub12345"
+
+    cfg_lida = cfg_mgr.ler_env()
+    assert cfg_lida.gemini_api_key == "••••••••"
+    assert cfg_lida.gemini_api_key_configurada is True
+    assert cfg_lida.usar_gemini_iag is False
+    assert cfg_lida.github_token_configurado is True
+
+    # 4. Enviar o valor mascarado via PUT /api/config não sobrescreve o segredo armazenado
+    payload_put = cfg_lida.model_dump()
+    payload_put["usar_gemini_iag"] = True
+    r_put = client.put("/api/config", json=payload_put)
+    assert r_put.status_code == 200
+    d_put = r_put.json()
+    assert d_put["gemini_api_key"] == "••••••••"
+    assert d_put["gemini_api_key_configurada"] is True
+    assert d_put["usar_gemini_iag"] is True
+    assert cfg_mgr.ler_env_bruto()["GEMINI_API_KEY"] == "AIzaSyChaveRealParaCriptografar"
+
+
+def test_fail_closed_auth_config_e_arquivos(monkeypatch):
+    """Valida fail-closed padrão fora do pytest e proteção de /api/config, /api/arquivos/* e anexos de bancas."""
+    import backend.app.firebase_service as fb_svc
+
+    # 1. Fora do pytest, _deve_exigir_auth_backend() é True por padrão e só desativa com 'false' explícito
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("EXIGIR_AUTH_FIREBASE_BACKEND", raising=False)
+    monkeypatch.setattr(fb_svc, "ler_env_bruto", lambda: {})
+    assert fb_svc._deve_exigir_auth_backend() is True
+    monkeypatch.setattr(fb_svc, "ler_env_bruto", lambda: {"EXIGIR_AUTH_FIREBASE_BACKEND": "false"})
+    assert fb_svc._deve_exigir_auth_backend() is False
+
+    # Restaurar ambiente pytest + EXIGIR_AUTH_FIREBASE_BACKEND=true para testar rotas HTTP
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_fail_closed_auth_config_e_arquivos")
+    monkeypatch.setenv("EXIGIR_AUTH_FIREBASE_BACKEND", "true")
+    monkeypatch.setattr(fb_svc, "obter_credenciais_firebase", lambda: ("proj-id", "fake-api-key"))
+
+    rotas_protegidas = [
+        "/api/config",
+        "/api/arquivos/arvore",
+        "/api/arquivos/visualizar?caminho=regras",
+        "/api/arquivos/raw?caminho=regras",
+        "/api/bancas/I2DEV-A_Grupo05/arquivos",
+        "/api/bancas/I2DEV-A_Grupo05/revisados",
+    ]
+    for rota in rotas_protegidas:
+        assert client.get(rota).status_code == 401, f"Esperado 401 sem token em {rota}"
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def __init__(self, users, firestore_docs=None):
+            self.users = users
+            self.firestore_docs = firestore_docs or {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None):
+            return FakeResp(200, {"users": self.users})
+
+        def get(self, url, headers=None):
+            doc_email = (
+                url.split("/psof3_docentes_autorizados/")[-1]
+                .split("?")[0]
+                .replace("%40", "@")
+                .lower()
+            )
+            if doc_email in self.firestore_docs:
+                return FakeResp(
+                    200,
+                    {"fields": {"status": {"stringValue": self.firestore_docs[doc_email]}}},
+                )
+            return FakeResp(404, {"error": {"code": 404}})
+
+    # Aluno autenticado (não docente) -> 403 nas rotas administrativas/arquivos
+    monkeypatch.setattr(
+        fb_svc.httpx,
+        "Client",
+        lambda timeout=10.0: FakeClient([{"localId": "uid-aluno", "email": "aluno@senai.br", "emailVerified": True}]),
+    )
+    for rota in rotas_protegidas:
+        assert (
+            client.get(rota, headers={"Authorization": "Bearer tok-aluno"}).status_code == 403
+        ), f"Esperado 403 para aluno em {rota}"
+
+    # Docente autorizado -> 200 nas rotas de leitura permitidas
+    monkeypatch.setattr(
+        fb_svc.httpx,
+        "Client",
+        lambda timeout=10.0: FakeClient(
+            [{"localId": "uid-doc", "email": "convidado@docente.senai.br", "emailVerified": True}],
+            firestore_docs={"convidado@docente.senai.br": "autorizado"},
+        ),
+    )
+    h_doc = {"Authorization": "Bearer tok-doc"}
+    assert client.get("/api/config", headers=h_doc).status_code == 200
+    assert client.get("/api/arquivos/arvore", headers=h_doc).status_code == 200
+    assert client.get("/api/bancas/I2DEV-A_Grupo05/arquivos", headers=h_doc).status_code == 200
+    assert client.get("/api/bancas/I2DEV-A_Grupo05/revisados", headers=h_doc).status_code == 200
+
+
+def test_sanitizacao_lgpd_bancas_anonimo_aluno_docente(monkeypatch):
+    """Valida sanitização LGPD de /api/bancas e /api/bancas/{id} para anônimo, aluno (com/sem termos) e docente."""
+    import backend.app.firebase_service as fb_svc
+
+    # Obter matrícula real de um integrante do Grupo 08 (OrganizAI) antes de ativar auth estrita
+    g08_full = client.get("/api/bancas/I2DEV-B_Grupo08").json()
+    ind_leonardo = next(i for i in g08_full["integrantes_notas"] if "Leonardo" in i["nome"])
+    matricula_leonardo = ind_leonardo["matricula"]
+    assert matricula_leonardo
+
+    monkeypatch.setenv("EXIGIR_AUTH_FIREBASE_BACKEND", "true")
+    monkeypatch.setattr(fb_svc, "obter_credenciais_firebase", lambda: ("proj-id", "fake-api-key"))
+
+    # 1. Anônimo (sem token) -> apenas cronograma público; zero PII e notas
+    r_anon = client.get("/api/bancas")
+    assert r_anon.status_code == 200
+    mapa_anon = {b["id"]: b for b in r_anon.json()["bancas"]}
+    g08_anon = mapa_anon["I2DEV-B_Grupo08"]
+    assert g08_anon["projeto"] == "OrganizAI"
+    assert g08_anon["data_banca_iso"] == "2026-11-16"
+    assert g08_anon["integrantes"] == []
+    assert g08_anon["integrantes_notas"] == []
+    assert g08_anon["rubricas"] == []
+    assert g08_anon["perguntas_arguicao"] == []
+    assert g08_anon["p1_total"] == 0.0
+    assert g08_anon["p2_total"] == 0.0
+    assert g08_anon["p3_grupo_base"] == 0.0
+    assert g08_anon["media_nota_final_grupo"] == 0.0
+    assert g08_anon["parecer_tecnico"] == ""
+    assert g08_anon["parecer_estruturado"] == []
+    assert g08_anon["pontos_fortes"] == []
+    assert g08_anon["pontos_atencao"] == []
+    assert g08_anon["itens_insuficientes_grupo"] == []
+
+    r_anon_det = client.get("/api/bancas/I2DEV-B_Grupo08")
+    assert r_anon_det.status_code == 200
+    assert r_anon_det.json()["integrantes"] == []
+    assert r_anon_det.json()["media_nota_final_grupo"] == 0.0
+
+    class FakeResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def __init__(self, users, alunos_termos=None, docentes_docs=None):
+            self.users = users
+            self.alunos_termos = alunos_termos or {}
+            self.docentes_docs = docentes_docs or {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None):
+            return FakeResp(200, {"users": self.users})
+
+        def get(self, url, headers=None):
+            if "/psof3_docentes_autorizados/" in url:
+                doc_email = (
+                    url.split("/psof3_docentes_autorizados/")[-1]
+                    .split("?")[0]
+                    .replace("%40", "@")
+                    .lower()
+                )
+                if doc_email in self.docentes_docs:
+                    return FakeResp(
+                        200,
+                        {"fields": {"status": {"stringValue": self.docentes_docs[doc_email]}}},
+                    )
+                return FakeResp(404, {})
+            if "/psof3_alunos_termos/" in url:
+                uid = url.split("/psof3_alunos_termos/")[-1].split("?")[0]
+                if uid in self.alunos_termos:
+                    reg = self.alunos_termos[uid]
+                    return FakeResp(
+                        200,
+                        {
+                            "fields": {
+                                "matricula": {"stringValue": reg["matricula"]},
+                                "termos_aceitos": {"booleanValue": reg["termos_aceitos"]},
+                            }
+                        },
+                    )
+                return FakeResp(404, {})
+            return FakeResp(404, {})
+
+    # 2. Aluno autenticado SEM termos aceitos -> bloqueado como público (sem PII/notas)
+    monkeypatch.setattr(
+        fb_svc.httpx,
+        "Client",
+        lambda timeout=10.0: FakeClient(
+            [{"localId": "uid-leo", "email": "leo@aluno.senai.br", "emailVerified": True}],
+            alunos_termos={"uid-leo": {"matricula": matricula_leonardo, "termos_aceitos": False}},
+        ),
+    )
+    r_sem_termos = client.get("/api/bancas/I2DEV-B_Grupo08", headers={"Authorization": "Bearer tok-leo"})
+    assert r_sem_termos.status_code == 200
+    assert r_sem_termos.json()["integrantes_notas"] == []
+    assert r_sem_termos.json()["media_nota_final_grupo"] == 0.0
+
+    # 3. Aluno autenticado COM termos aceitos -> vê seu próprio grupo (com PII dos colegas mascarada) e outros sanitizados
+    monkeypatch.setattr(
+        fb_svc.httpx,
+        "Client",
+        lambda timeout=10.0: FakeClient(
+            [{"localId": "uid-leo", "email": "leo@aluno.senai.br", "emailVerified": True}],
+            alunos_termos={"uid-leo": {"matricula": matricula_leonardo, "termos_aceitos": True}},
+        ),
+    )
+    r_aluno = client.get("/api/bancas", headers={"Authorization": "Bearer tok-leo"})
+    assert r_aluno.status_code == 200
+    mapa_aluno = {b["id"]: b for b in r_aluno.json()["bancas"]}
+
+    g08_aluno = mapa_aluno["I2DEV-B_Grupo08"]
+    assert g08_aluno["p1_total"] > 0.0
+    assert len(g08_aluno["rubricas"]) > 0
+    assert len(g08_aluno["integrantes_notas"]) >= 2
+    for ind in g08_aluno["integrantes_notas"]:
+        if "Leonardo" in ind["nome"]:
+            assert ind["matricula"] == matricula_leonardo
+            assert ind["nome_completo_planilha"] != ""
+        else:
+            assert ind["matricula"] == ""
+            assert ind["nome_completo_planilha"] == ""
+
+    # Outro grupo permanece 100% sanitizado para o aluno
+    g05_aluno = mapa_aluno["I2DEV-A_Grupo05"]
+    assert g05_aluno["integrantes"] == []
+    assert g05_aluno["integrantes_notas"] == []
+    assert g05_aluno["media_nota_final_grupo"] == 0.0
+
+    # 4. Docente autorizado -> acesso integral a todos os grupos e matrículas
+    monkeypatch.setattr(
+        fb_svc.httpx,
+        "Client",
+        lambda timeout=10.0: FakeClient(
+            [{"localId": "uid-doc", "email": "convidado@docente.senai.br", "emailVerified": True}],
+            docentes_docs={"convidado@docente.senai.br": "autorizado"},
+        ),
+    )
+    r_doc = client.get("/api/bancas", headers={"Authorization": "Bearer tok-doc"})
+    assert r_doc.status_code == 200
+    mapa_doc = {b["id"]: b for b in r_doc.json()["bancas"]}
+    assert all(ind["matricula"] != "" for ind in mapa_doc["I2DEV-B_Grupo08"]["integrantes_notas"])
+    assert mapa_doc["I2DEV-A_Grupo05"]["p1_total"] > 0.0
+
+
+def test_transparencia_iag_relatorios_e_gate_gemini(monkeypatch):
+    """Valida remoção do legado Gemini, opt-in via USAR_GEMINI_IAG e aviso explícito Política IAG nos relatórios."""
+    from backend.app import tcc_auditor
+    from backend.app.models import AvaliacaoGrupoModel, ConfigEnvModel
+    from backend.app.report_generator import (
+        gerar_html_dossie_analitico,
+        gerar_html_ficha_msep,
+        gerar_markdown_dossie_analitico,
+    )
+
+    assert not hasattr(tcc_auditor, "_enriquecer_com_gemini_opcional")
+
+    av = AvaliacaoGrupoModel(
+        id="I2DEV-A_Grupo99",
+        turma="I2DEV-A",
+        dia_semana="Segunda-feira",
+        data_banca="16/11/2026",
+        horario="Primeiro Horário",
+        grupo="Grupo 99",
+        grupo_num=99,
+        projeto="ProjetoTeste",
+        tema="Tema Teste",
+        integrantes=["Ana", "Bruno"],
+        usou_llm_gemini=False,
+    )
+    ficha_html = gerar_html_ficha_msep(av)
+    dossie_html = gerar_html_dossie_analitico(av)
+    dossie_md = gerar_markdown_dossie_analitico(av)
+
+    for conteudo in (ficha_html, dossie_html, dossie_md):
+        assert "5.3.2" in conteudo and "5.3.3" in conteudo
+        assert "Política" in conteudo
+        assert "soberana" in conteudo.lower()
+
+    # Garantir que enriquecer_auditoria_gemini NÃO é chamado quando usar_gemini_iag=False
+    chamado = {"qtd": 0}
+    monkeypatch.setattr(
+        tcc_auditor,
+        "enriquecer_auditoria_gemini",
+        lambda *args, **kwargs: chamado.__setitem__("qtd", chamado["qtd"] + 1),
+    )
+    monkeypatch.setattr(
+        tcc_auditor,
+        "ler_env",
+        lambda: ConfigEnvModel(gemini_api_key="••••••••", gemini_api_key_configurada=True, usar_gemini_iag=False),
+    )
+    monkeypatch.setattr(tcc_auditor, "ler_env_bruto", lambda: {"GEMINI_API_KEY": "AIzaRealKey"})
+    tcc_auditor.auditar_grupo_individual(
+        {
+            "id": "I2DEV-A_Grupo99",
+            "turma": "I2DEV-A",
+            "dia_semana": "Segunda-feira",
+            "grupo": "Grupo 99",
+            "grupo_num": 99,
+            "projeto": "ProjetoTeste",
+            "tema": "Tema Teste",
+            "data": "16/11/2026",
+            "horario": "Primeiro Horário",
+            "integrantes": ["Ana"],
+        },
+        None,
+        ordem_apresentacao=1,
+    )
+    assert chamado["qtd"] == 0
+
+
+
 
 
 
