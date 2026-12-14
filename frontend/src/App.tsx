@@ -6417,6 +6417,55 @@ export function App() {
                                           ))}
                                         </ul>
                                       )}
+                                      {r.detalhamento_regras && r.detalhamento_regras.length > 0 && (
+                                        <details className="mt-2 rounded-lg border border-slate-200 bg-slate-50/90 px-2.5 py-1.5 text-[11px]">
+                                          <summary className="cursor-pointer select-none font-bold text-slate-700 hover:text-slate-900">
+                                            Detalhamento do Cálculo — Regra a Regra (
+                                            {r.detalhamento_regras.length}{' '}
+                                            {r.detalhamento_regras.length === 1 ? 'regra' : 'regras'})
+                                          </summary>
+                                          <ul className="mt-1.5 space-y-1 border-t border-slate-200/80 pt-1.5">
+                                            {r.detalhamento_regras.map((reg, regIdx) => {
+                                              const badgeRegraCls =
+                                                reg.status === 'atendido'
+                                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                                  : reg.status === 'parcial'
+                                                  ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                                  : reg.status === 'penalizado'
+                                                  ? 'border-red-300 bg-red-50 text-red-800'
+                                                  : 'border-slate-300 bg-white text-slate-700';
+                                              const impactoTxt =
+                                                reg.impacto_pts > 0
+                                                  ? `+${reg.impacto_pts.toFixed(2)} pts`
+                                                  : reg.impacto_pts < 0
+                                                  ? `${reg.impacto_pts.toFixed(2)} pts`
+                                                  : '0,00 pts';
+                                              return (
+                                                <li
+                                                  key={`${reg.regra}-${regIdx}`}
+                                                  className="rounded-md border border-slate-200/70 bg-white px-2 py-1"
+                                                >
+                                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                                    <span className="font-semibold text-slate-800">
+                                                      {reg.regra}
+                                                    </span>
+                                                    <span
+                                                      className={`rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-bold ${badgeRegraCls}`}
+                                                    >
+                                                      {impactoTxt}
+                                                    </span>
+                                                  </div>
+                                                  {reg.detalhe && (
+                                                    <p className="mt-0.5 text-[10px] text-slate-600">
+                                                      {reg.detalhe}
+                                                    </p>
+                                                  )}
+                                                </li>
+                                              );
+                                            })}
+                                          </ul>
+                                        </details>
+                                      )}
                                       {r.codigo === '2.3' &&
                                         (() => {
                                           const itensFora23 = obterItensPersistenciaForaBD(

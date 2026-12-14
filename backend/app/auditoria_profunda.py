@@ -938,8 +938,25 @@ def auditar_monografia_e_abnt(
     det.links_figma_encontrados = links_figma[:5]
     det.possui_link_figma = bool(links_figma) or secoes_dict["Prototipação & Wireframes (Figma)"]
     det.possui_plano_negocios = secoes_dict["Plano de Negócios & Viabilidade"]
+    subtopicos_neg: list[str] = []
+    if re.search(r"\b(?:publico[\s\-]?alvo|persona|segmento de clientes|clientes?\s+alvo)\b", txt_norm):
+        subtopicos_neg.append("Público-Alvo / Persona")
+    if re.search(r"\b(?:precificac\w*|precos?|planos?|assinatura|mensalidade|monetizac\w*|ticket)\b", txt_norm):
+        subtopicos_neg.append("Precificação / Monetização")
+    if re.search(r"\b(?:custos?|despesas?|viabilidade|roi|investimento|retorno|faturamento|receita)\b", txt_norm):
+        subtopicos_neg.append("Custos / Viabilidade Financeira")
+    if re.search(r"\b(?:mercado|concorren\w*|canvas|swot|proposta de valor|fofa)\b", txt_norm):
+        subtopicos_neg.append("Mercado / Canvas / SWOT")
+    det.plano_negocios_subtopicos = subtopicos_neg
+
     det.possui_casos_teste = secoes_dict["Rotinas e Relatório de Testes"]
     det.possui_backlog_cronograma = secoes_dict["Backlog & Cronograma Ágil"]
+    det.backlog_possui_itens = bool(
+        re.search(r"\b(?:backlog|historia[s]?\s+de\s+usuario|user\s+stor\w*|sprint\s*\d|kanban|epicos?)\b", txt_norm)
+    )
+    det.cronograma_possui_datas = bool(
+        re.search(r"\b(?:cronograma|gantt|etapas|marcos|semanas?|entregas?|prazo[s]?)\b", txt_norm)
+    )
 
     linhas_significativas = [
         ln.strip()

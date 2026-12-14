@@ -31,6 +31,13 @@ class ConfigEnvModel(BaseModel):
     auditar_online_github_deploy: bool = True
 
 
+class DetalheRegraRubrica(BaseModel):
+    regra: str
+    status: Literal["atendido", "parcial", "penalizado", "info"] = "info"
+    impacto_pts: float = 0.0
+    detalhe: str = ""
+
+
 class RubricaItemAvaliacao(BaseModel):
     codigo: str
     pilar: int
@@ -42,6 +49,7 @@ class RubricaItemAvaliacao(BaseModel):
     nivel_sugerido_ia: NivelMSEP = "Pleno"
     justificativa_ia: str = ""
     evidencias: list[str] = Field(default_factory=list)
+    detalhamento_regras: list[DetalheRegraRubrica] = Field(default_factory=list)
     editado_manualmente: bool = False
 
 
@@ -174,8 +182,11 @@ class AuditoriaTecnicaDetalhada(BaseModel):
     possui_link_figma: bool = False
     links_figma_encontrados: list[str] = Field(default_factory=list)
     possui_plano_negocios: bool = False
+    plano_negocios_subtopicos: list[str] = Field(default_factory=list)
     possui_casos_teste: bool = False
     possui_backlog_cronograma: bool = False
+    backlog_possui_itens: bool = False
+    cronograma_possui_datas: bool = False
     resumo_monografia: str = ""
 
     # Banco de Dados (.sql)

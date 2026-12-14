@@ -2101,6 +2101,111 @@ def test_aceitar_todos_revisados_em_lote_preservando_status_nota():
         salvar_avaliacoes_salvas(salvas_rest)
 
 
+def test_parametros_granulares_4_pilares_e_detalhamento_regras(monkeypatch, tmp_path):
+    """
+    Valida retrocompatibilidade v1 -> v2, aplicação real dos parâmetros granulares dos 4 pilares
+    (1.2, 1.4, 2.1 BaaS, 2.5 commits e 3.3 slides) e geração de detalhamento_regras em todas as 18 rubricas.
+    """
+    import json
+    from backend.app import auditoria_parametros as ap_mod
+    from backend.app.models import AuditoriaTecnicaDetalhada
+    from backend.app.tcc_auditor import _calcular_rubricas_deterministicas, _gerar_perguntas_arguicao
+
+    arq_tmp = tmp_path / "auditoria_parametros.json"
+    monkeypatch.setattr(ap_mod, "_caminho_arquivo_parametros", lambda: arq_tmp)
+
+    # 1. Retrocompatibilidade com JSON v1 sem blocos pilar1_tcc..pilar4_participacao
+    arq_tmp.write_text(
+        json.dumps(
+            {
+                "versao": 1,
+                "perfil_ativo": "normal",
+                "perfis": {
+                    "normal": {
+                        "id": "normal",
+                        "nome": "Normal (Padrão SENAI)",
+                        "descricao": "V1 legado",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    doc_carregado = ap_mod.ler_parametros_auditoria()
+    assert "pilar1_tcc" in doc_carregado.perfis["normal"].model_dump()
+    assert len(doc_carregado.perfis["normal"].pilar1_tcc.secoes_abnt_obrigatorias) == 14
+    assert len(doc_carregado.perfis["normal"].pilar3_apresentacao.item_3_3.etapas_obrigatorias_roteiro) == 7
+
+    # 2. Alteração granular de parâmetros nos Pilares 1, 2 e 3 reflete nas notas + detalhamento_regras
+    doc = doc_carregado.model_dump()
+    doc["perfil_ativo"] = "normal"
+    doc["perfis"]["normal"]["pilar1_tcc"]["item_1_2"]["nota_avancado"] = 2.95
+    doc["perfis"]["normal"]["pilar1_tcc"]["item_1_4"]["aceitar_telas_sem_link_externo"] = True
+    doc["perfis"]["normal"]["pilar1_tcc"]["item_1_4"]["nota_link_direto"] = 2.95
+    doc["perfis"]["normal"]["pilar2_sistema"]["item_2_1"]["reconhecer_baas_serverless"] = True
+    doc["perfis"]["normal"]["pilar2_sistema"]["item_2_1"]["bonus_baas_serverless"] = 1.8
+    doc["perfis"]["normal"]["pilar2_sistema"]["item_2_5"]["bonus_commits_avancado"] = 0.25
+    doc["perfis"]["normal"]["deploy_github_slides"]["min_commits_avancado"] = 10
+    doc["perfis"]["normal"]["pilar3_apresentacao"]["item_3_1"]["qtd_perguntas_geradas"] = 6
+    doc["perfis"]["normal"]["pilar3_apresentacao"]["item_3_3"]["etapas_obrigatorias_roteiro"] = [
+        "1. Capa & Identificação (1 min)",
+        "2. Contexto & Dor (1.5 min)",
+        "3. Solução & Proposta (1.5 min)",
+        "4. Arquitetura, Stack & BD (1.5 min)",
+        "6. Demonstração / Protótipo (5-8 min)",
+    ]
+    doc["perfis"]["normal"]["pilar3_apresentacao"]["item_3_3"]["min_etapas_avancado"] = 5
+
+    r_put = client.put("/api/auditoria/parametros", json=doc)
+    assert r_put.status_code == 200
+    assert r_put.json()["versao"] == 2
+
+    det = AuditoriaTecnicaDetalhada(
+        secoes_abnt_detectadas={"Requisitos (RF / RNF)": True},
+        rfs_detectados_qtd=8,
+        rnfs_detectados_qtd=5,
+        possui_link_figma=True,
+        links_figma_encontrados=[],
+        zip_stack_detectada=["React", "Supabase"],
+        banco_provedor_nuvem="Supabase (PostgreSQL Cloud)",
+        zip_arquivos_backend=[],
+        backend_rotas_detectadas=[],
+        backend_possui_auth=True,
+        github_url="https://github.com/exemplo/repo",
+        github_online_ok=True,
+        github_sistema_funcional=True,
+        github_commits_total=15,
+        zip_possui_readme=True,
+        zip_readme_tamanho=1200,
+        slides_qtd=8,
+        slides_media_palavras_por_slide=45.0,
+        slides_objetividade_nivel="Excelente",
+        slides_etapas_roteiro={
+            "1. Capa & Identificação (1 min)": True,
+            "2. Contexto & Dor (1.5 min)": True,
+            "3. Solução & Proposta (1.5 min)": True,
+            "4. Arquitetura, Stack & BD (1.5 min)": True,
+            "5. Plano de Negócio (2.5 min)": False,
+            "6. Demonstração / Protótipo (5-8 min)": True,
+            "7. Conclusão & Encerramento (1 min)": False,
+        },
+    )
+
+    rubricas = _calcular_rubricas_deterministicas(det, 100.0)
+    assert len(rubricas) == 18
+    assert all(len(r.detalhamento_regras) >= 1 for r in rubricas)
+
+    mapa = {r.codigo: r for r in rubricas}
+    assert mapa["1.2"].nota == 2.95
+    assert mapa["1.4"].nota == 2.95  # Telas sem link externo aceitas com nota cheia
+    assert abs(mapa["2.1"].nota - 8.2) < 0.01  # 5.2 base + 1.8 BaaS + 1.2 Auth
+    assert mapa["2.5"].nota == 5.0  # 4.85 + 0.25 commits (cap 5.0)
+    assert mapa["3.3"].nota == 3.9  # 5/5 etapas obrigatórias selecionadas -> Excelente
+
+    perguntas = _gerar_perguntas_arguicao("Projeto Teste", ["Alice", "Bruno"], det, [])
+    assert len(perguntas) == 6
+
+
 
 
 

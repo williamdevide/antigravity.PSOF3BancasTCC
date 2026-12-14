@@ -21,6 +21,13 @@ export interface ConfigEnv {
   gemini_api_key_configurada?: boolean;
 }
 
+export interface DetalheRegraRubrica {
+  regra: string;
+  status: 'atendido' | 'parcial' | 'penalizado' | 'info';
+  impacto_pts: number;
+  detalhe: string;
+}
+
 export interface RubricaItemAvaliacao {
   codigo: string;
   pilar: number;
@@ -32,6 +39,7 @@ export interface RubricaItemAvaliacao {
   nivel_sugerido_ia: NivelMSEP;
   justificativa_ia: string;
   evidencias: string[];
+  detalhamento_regras?: DetalheRegraRubrica[];
   editado_manualmente: boolean;
 }
 
@@ -617,6 +625,180 @@ export interface ParametrosDeployGithubSlides {
   desconto_alerta_seguranca_backend: number;
 }
 
+export interface ParametrosItem12Requisitos {
+  min_rfs_excelencia: number;
+  nota_excelencia: number;
+  nota_avancado: number;
+  nota_pleno_secao: number;
+  nota_ausente: number;
+}
+
+export interface ParametrosItem13ModelagemBd {
+  min_tabelas_pleno: number;
+  min_tabelas_avancado: number;
+  min_der_aderencia_pct: number;
+  exigir_dicionario_dados: boolean;
+  nota_completo_avancado: number;
+  nota_completo_base: number;
+  nota_parcial: number;
+  nota_ausente: number;
+}
+
+export interface ParametrosItem14Prototipo {
+  aceitar_telas_sem_link_externo: boolean;
+  nota_link_direto: number;
+  nota_mencao_telas: number;
+  nota_ausente: number;
+}
+
+export interface ParametrosItem15Arquitetura {
+  exigir_capitulo_arquitetura: boolean;
+  nota_completo: number;
+  nota_so_codigo: number;
+  nota_so_doc: number;
+  nota_ausente: number;
+}
+
+export interface ParametrosItem16PlanoNegocios {
+  exigir_subtopicos_viabilidade: boolean;
+  min_subtopicos_avancado: number;
+  nota_completo: number;
+  nota_parcial: number;
+  nota_ausente: number;
+}
+
+export interface ParametrosItem17Testes {
+  exigir_scripts_teste_zip_para_avancado: boolean;
+  nota_doc_e_codigo: number;
+  nota_somente_doc: number;
+  nota_somente_codigo: number;
+  nota_ausente: number;
+}
+
+export interface ParametrosItem18Backlog {
+  exigir_backlog_e_cronograma: boolean;
+  nota_completo: number;
+  nota_parcial: number;
+  nota_ausente: number;
+}
+
+export interface ParametrosPilar1Tcc {
+  secoes_abnt_obrigatorias: string[];
+  min_abnt_score_sem_alerta_pct: number;
+  reter_por_formatacao_abnt_critica: boolean;
+  item_1_2: ParametrosItem12Requisitos;
+  item_1_3: ParametrosItem13ModelagemBd;
+  item_1_4: ParametrosItem14Prototipo;
+  item_1_5: ParametrosItem15Arquitetura;
+  item_1_6: ParametrosItem16PlanoNegocios;
+  item_1_7: ParametrosItem17Testes;
+  item_1_8: ParametrosItem18Backlog;
+}
+
+export interface ParametrosItem21Backend {
+  nota_base: number;
+  min_modulos_ou_rotas: number;
+  bonus_modulos_rotas: number;
+  bonus_auth: number;
+  bonus_validacao: number;
+  bonus_tratamento_erro: number;
+  reconhecer_baas_serverless: boolean;
+  bonus_baas_serverless: number;
+  piso_com_alerta_seguranca: number;
+}
+
+export interface ParametrosItem22Frontend {
+  nota_base: number;
+  min_arquivos_avancado: number;
+  min_paginas_avancado: number;
+  bonus_estrutura_avancado: number;
+  min_arquivos_pleno: number;
+  min_paginas_pleno: number;
+  bonus_estrutura_pleno: number;
+  bonus_responsividade: number;
+  bonus_integracao_api: number;
+}
+
+export interface ParametrosItem23BancoRegras {
+  nota_bd_online_com_rls_indices: number;
+  nota_bd_online_base: number;
+  nota_sql_local_com_inserts: number;
+  nota_sql_sem_inserts_offline: number;
+  nota_sem_tabelas_sql: number;
+  desconto_sem_uso_crud_codigo: number;
+  desconto_persistencia_severa: number;
+  teto_persistencia_severa: number;
+}
+
+export interface ParametrosItem24DeployRegras {
+  tempo_max_rapido_ms: number;
+  nota_deploy_e_bd_rapido: number;
+  nota_deploy_e_bd_lento: number;
+  nota_deploy_sem_bd_online: number;
+  nota_deploy_offline: number;
+  nota_sem_url_deploy: number;
+}
+
+export interface ParametrosItem25GithubRegras {
+  min_readme_bytes_completo: number;
+  penalizar_github_ausente_no_links: boolean;
+  nota_completo_avancado: number;
+  nota_completo_base: number;
+  nota_github_e_readme_simples: number;
+  nota_sem_readme: number;
+  nota_sem_link_github: number;
+  nota_ausente: number;
+  bonus_commits_avancado: number;
+  desconto_poucos_commits: number;
+}
+
+export interface ParametrosPilar2Sistema {
+  item_2_1: ParametrosItem21Backend;
+  item_2_2: ParametrosItem22Frontend;
+  item_2_3: ParametrosItem23BancoRegras;
+  item_2_4: ParametrosItem24DeployRegras;
+  item_2_5: ParametrosItem25GithubRegras;
+}
+
+export interface ParametrosItem31Sabatina {
+  qtd_perguntas_geradas: number;
+  pct_sugerido_insuficiente: number;
+  pct_sugerido_pleno: number;
+  pct_sugerido_avancado: number;
+  foco_conceitual_arquitetura: boolean;
+}
+
+export interface ParametrosItem32Pitch {
+  tempo_minimo_min: number;
+  tempo_maximo_min: number;
+  criterios_guia_avaliador: string[];
+}
+
+export interface ParametrosItem33SlidesRegras {
+  min_slides_pleno: number;
+  min_etapas_avancado: number;
+  min_etapas_pleno: number;
+  max_palavras_media_slide: number;
+  etapas_obrigatorias_roteiro: string[];
+  nota_excelente: number;
+  nota_boa: number;
+  nota_regular: number;
+  nota_minima_pleno: number;
+  nota_insuficiente: number;
+}
+
+export interface ParametrosPilar3Apresentacao {
+  item_3_1: ParametrosItem31Sabatina;
+  item_3_2: ParametrosItem32Pitch;
+  item_3_3: ParametrosItem33SlidesRegras;
+}
+
+export interface ParametrosPilar4Participacao {
+  reter_nota_por_insuficiente_p4: boolean;
+  item_4_1_fallback_sem_pdf: number;
+  item_4_2_fallback_sem_pdf: number;
+}
+
 export interface PerfilAuditoriaConfig {
   id: NivelRigorAuditoria;
   nome: string;
@@ -626,6 +808,10 @@ export interface PerfilAuditoriaConfig {
   monografia_abnt: ParametrosMonografiaAbnt;
   banco_persistencia: ParametrosBancoPersistencia;
   deploy_github_slides: ParametrosDeployGithubSlides;
+  pilar1_tcc: ParametrosPilar1Tcc;
+  pilar2_sistema: ParametrosPilar2Sistema;
+  pilar3_apresentacao: ParametrosPilar3Apresentacao;
+  pilar4_participacao: ParametrosPilar4Participacao;
 }
 
 export interface AuditoriaParametrosConfigDoc {

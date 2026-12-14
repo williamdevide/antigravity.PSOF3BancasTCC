@@ -46,6 +46,7 @@ from .models import (
     AuditoriaTecnicaDetalhada,
     AvaliacaoGrupoModel,
     BlocoParecerTecnico,
+    DetalheRegraRubrica,
     ItemConfrontoRevisadoModel,
     ItemPersistenciaForaBD,
     NivelMSEP,
@@ -129,7 +130,11 @@ def recalcular_totais_avaliacao(avaliacao: AvaliacaoGrupoModel) -> AvaliacaoGrup
     avaliacao.p2_total = round(p2, 2)
     avaliacao.p3_grupo_base = round(nota_3_2 + nota_3_3, 2)
 
-    # Identificar itens insuficientes coletivos do grupo (Pilares 1, 2 e itens 3.2/3.3)
+    perfil_ativo = obter_perfil_auditoria_ativo()
+    perfil_cortes = perfil_ativo.cortes_msep
+    reter_p4 = bool(perfil_ativo.pilar4_participacao.reter_nota_por_insuficiente_p4)
+
+    # Identificar itens insuficientes coletivos do grupo (Pilares 1, 2 e itens 3.2/3.3; P4 só se habilitado)
     # Decisão ABNT (Sessão 25): desvios de formatação ABNT reduzem a nota da rubrica 1.1 e são
     # listados no relatório, retendo apenas se 1.1 ficar Insuficiente (< 50%) ou decisão manual.
     itens_insuf_coletivos: list[str] = []
@@ -167,13 +172,21 @@ def recalcular_totais_avaliacao(avaliacao: AvaliacaoGrupoModel) -> AvaliacaoGrup
             insuf_aluno.append(item_str)
             if item_str not in todos_insuf_grupo:
                 todos_insuf_grupo.append(item_str)
-        # Regra SENAI: Notas insuficientes no Pilar 4 (4.1 Sprints e 4.2 Aulas) NÃO retêm a nota.
-        # Apenas pilares 1, 2 e 3 retêm a liberação caso fiquem insuficientes.
+        if reter_p4:
+            if ind.nivel_4_1 == "Insuficiente":
+                item_41 = f"4.1 Relatórios de Sprint — {ind.nome} ({ind.nota_4_1_sprints:.1f}/8.0)"
+                insuf_aluno.append(item_41)
+                if item_41 not in todos_insuf_grupo:
+                    todos_insuf_grupo.append(item_41)
+            if ind.nivel_4_2 == "Insuficiente":
+                item_42 = f"4.2 Participação em Aula — {ind.nome} ({ind.nota_4_2_participacao:.1f}/7.0)"
+                insuf_aluno.append(item_42)
+                if item_42 not in todos_insuf_grupo:
+                    todos_insuf_grupo.append(item_42)
 
         ind.itens_insuficientes = insuf_aluno
         ind.possui_item_insuficiente = len(insuf_aluno) > 0
 
-        perfil_cortes = obter_perfil_auditoria_ativo().cortes_msep
         nota_min_aprov = float(perfil_cortes.nota_minima_aprovacao)
         reter_por_insuf = bool(perfil_cortes.reter_por_item_insuficiente_p1_p3)
 
@@ -1998,15 +2011,27 @@ def _calcular_rubricas_deterministicas(
     media_4_1: float = 6.4,
     media_4_2: float = 6.1,
 ) -> list[RubricaItemAvaliacao]:
-    """Calcula a nota e justificativa de cada rubrica MSEP com base nas evidências reais extraídas e nos parâmetros configurados."""
+    """
+    Calcula a nota, justificativa, evidências e o detalhamento regra-a-regra de cada rubrica MSEP
+    com base exclusiva nas evidências extraídas e nos parâmetros granulares do perfil ativo.
+    """
     perfil = obter_perfil_auditoria_ativo()
     p_ent = perfil.entregas_nomenclatura
     p_doc = perfil.monografia_abnt
     p_bd = perfil.banco_persistencia
     p_dep = perfil.deploy_github_slides
+    p1 = perfil.pilar1_tcc
+    p2 = perfil.pilar2_sistema
+    p3 = perfil.pilar3_apresentacao
+    p4 = perfil.pilar4_participacao
 
-    secoes_ok = sum(1 for v in det.secoes_abnt_detectadas.values() if v)
-    total_secoes = max(1, len(det.secoes_abnt_detectadas))
+    secoes_obr = p1.secoes_abnt_obrigatorias or list(det.secoes_abnt_detectadas.keys())
+    if det.secoes_abnt_detectadas and secoes_obr:
+        secoes_ok = sum(1 for sec in secoes_obr if det.secoes_abnt_detectadas.get(sec, False))
+        total_secoes = max(1, len(secoes_obr))
+    else:
+        secoes_ok = sum(1 for v in det.secoes_abnt_detectadas.values() if v)
+        total_secoes = max(1, len(det.secoes_abnt_detectadas))
     alvo_secoes = max(1, min(total_secoes, int(p_doc.min_secoes_abnt_nota_cheia)))
     ratio_secoes = min(1.0, secoes_ok / alvo_secoes)
 
@@ -2018,6 +2043,7 @@ def _calcular_rubricas_deterministicas(
         nota = peso * 0.8
         nivel_forcado: NivelMSEP | None = None
         evidencias: list[str] = []
+        regras_detalhe: list[DetalheRegraRubrica] = []
         justificativa = ""
 
         if cod == "1.1":  # Monografia ABNT (8.0)
@@ -2030,64 +2056,256 @@ def _calcular_rubricas_deterministicas(
                 if det.monografia_palavras >= int(p_doc.min_palavras_avancado)
                 else (peso_restante * 0.53 if det.monografia_palavras >= int(p_doc.min_palavras_pleno) else 0.0)
             )
+            pts_sec = round(peso * ratio_secoes * peso_sec, 2)
+            pts_form = round(peso * ratio_abnt * peso_form, 2)
+            pts_txt = round(peso * peso_texto, 2)
+
+            regras_detalhe.append(
+                DetalheRegraRubrica(
+                    regra=f"Capítulos/Seções ABNT ({secoes_ok}/{total_secoes}, alvo {alvo_secoes})",
+                    status="atendido" if ratio_secoes >= 1.0 else ("parcial" if secoes_ok > 0 else "penalizado"),
+                    impacto_pts=pts_sec,
+                    detalhe=f"Peso de {p_doc.peso_secoes_abnt_pct:.0f}% sobre {peso:.1f} pts = +{pts_sec:.2f} pts.",
+                )
+            )
+            regras_detalhe.append(
+                DetalheRegraRubrica(
+                    regra=f"Formatação ABNT NBR 14724 ({det.abnt_score_pct:.0f}%)",
+                    status=(
+                        "atendido"
+                        if det.abnt_score_pct >= float(p1.min_abnt_score_sem_alerta_pct)
+                        else "penalizado"
+                    ),
+                    impacto_pts=pts_form,
+                    detalhe=(
+                        f"Peso de {p_doc.peso_formatacao_abnt_pct:.0f}% (mínimo sem alerta: "
+                        f"{p1.min_abnt_score_sem_alerta_pct:.0f}%) = +{pts_form:.2f} pts."
+                    ),
+                )
+            )
+            regras_detalhe.append(
+                DetalheRegraRubrica(
+                    regra=f"Densidade Textual ({det.monografia_palavras} palavras)",
+                    status=(
+                        "atendido"
+                        if det.monografia_palavras >= int(p_doc.min_palavras_avancado)
+                        else ("parcial" if det.monografia_palavras >= int(p_doc.min_palavras_pleno) else "penalizado")
+                    ),
+                    impacto_pts=pts_txt,
+                    detalhe=(
+                        f"Mín. Pleno={p_doc.min_palavras_pleno} / Avançado={p_doc.min_palavras_avancado} "
+                        f"palavras (peso {peso_texto * 100:.1f}%) = +{pts_txt:.2f} pts."
+                    ),
+                )
+            )
+
             fator = min(1.0, (ratio_secoes * peso_sec) + (ratio_abnt * peso_form) + peso_texto)
+            nota_antes_desc = round(peso * fator, 2)
             if det.docx_somente_imagens and p_doc.penalizar_docx_somente_imagens:
                 fator = max(0.55, fator - (float(p_doc.desconto_docx_imagens_pct) / 100.0))
+                nota_pos_img = round(peso * fator, 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="DOCX composto apenas por imagens (sem texto selecionável)",
+                        status="penalizado",
+                        impacto_pts=round(nota_pos_img - nota_antes_desc, 2),
+                        detalhe=f"Desconto de {p_doc.desconto_docx_imagens_pct:.1f}% sobre a rubrica 1.1.",
+                    )
+                )
+                nota_antes_desc = nota_pos_img
             if conformidade_nomenclatura_pct < 100:
                 fator = max(0.50, fator - (float(p_ent.desconto_nomenclatura_pct_1_1) / 100.0))
+                nota_pos_nom = round(peso * fator, 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Nomenclatura CTDS-2026-02 ({conformidade_nomenclatura_pct:.0f}%)",
+                        status="penalizado" if float(p_ent.desconto_nomenclatura_pct_1_1) > 0 else "info",
+                        impacto_pts=round(nota_pos_nom - nota_antes_desc, 2),
+                        detalhe=f"Desconto configurado por desvio de nomenclatura: -{p_ent.desconto_nomenclatura_pct_1_1:.1f}%.",
+                    )
+                )
             nota = round(peso * fator, 2)
-            falt_txt = ", ".join(det.secoes_abnt_faltantes) if det.secoes_abnt_faltantes else "Nenhuma"
+
+            if p1.reter_por_formatacao_abnt_critica and det.checklist_abnt and det.abnt_score_pct < float(p1.min_abnt_score_sem_alerta_pct):
+                teto_insuf = round(max(0.0, peso * ((float(perfil.cortes_msep.corte_insuficiente_pct) - 1.0) / 100.0)), 2)
+                if nota > teto_insuf:
+                    diff_ret = round(teto_insuf - nota, 2)
+                    nota = teto_insuf
+                    nivel_forcado = "Insuficiente"
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Trava de Retenção por Formatação ABNT Crítica",
+                            status="penalizado",
+                            impacto_pts=diff_ret,
+                            detalhe=f"ABNT ({det.abnt_score_pct:.0f}%) abaixo de {p1.min_abnt_score_sem_alerta_pct:.0f}%; item rebaixado para Insuficiente.",
+                        )
+                    )
+
+            falt_obr = [s for s in secoes_obr if not det.secoes_abnt_detectadas.get(s, False)] if det.secoes_abnt_detectadas else list(det.secoes_abnt_faltantes)
+            falt_txt = ", ".join(falt_obr) if falt_obr else "Nenhuma"
             evidencias = [
                 f"{det.monografia_palavras} palavras (~{det.monografia_paginas_estimadas} páginas) • Fonte: {det.fonte_texto_monografia or 'DOCX/PDF'}",
-                f"Capítulos/Seções ABNT: {secoes_ok}/{total_secoes} presentes | Faltantes: {falt_txt}",
+                f"Capítulos/Seções ABNT obrigatórias: {secoes_ok}/{total_secoes} presentes | Faltantes: {falt_txt}",
                 f"Checklist Formatação ABNT (NBR 14724): {det.abnt_score_pct:.0f}% ({len([c for c in det.checklist_abnt if c.conforme])}/{len(det.checklist_abnt)} itens conformes)",
             ]
             justificativa = (
                 f"Monografia com {det.monografia_palavras} palavras (~{det.monografia_paginas_estimadas} págs), "
-                f"{secoes_ok}/{total_secoes} capítulos identificados e {det.abnt_score_pct:.0f}% de conformidade nas normas ABNT."
+                f"{secoes_ok}/{total_secoes} capítulos obrigatórios e {det.abnt_score_pct:.0f}% de conformidade nas normas ABNT."
             )
 
         elif cod == "1.2":  # Requisitos RF/RNF (3.0)
+            i12 = p1.item_1_2
             if det.rfs_detectados_qtd >= int(p_doc.min_rfs_avancado) and det.rnfs_detectados_qtd >= int(p_doc.min_rnfs_avancado):
-                nota = 2.85 if det.rfs_detectados_qtd < 12 else 3.0
+                if det.rfs_detectados_qtd >= int(i12.min_rfs_excelencia):
+                    nota = round(float(i12.nota_excelencia), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra=f"Excelência em Requisitos (≥ {i12.min_rfs_excelencia} RFs e ≥ {p_doc.min_rnfs_avancado} RNFs)",
+                            status="atendido",
+                            impacto_pts=nota,
+                            detalhe=f"Detectados {det.rfs_detectados_qtd} RFs e {det.rnfs_detectados_qtd} RNFs.",
+                        )
+                    )
+                else:
+                    nota = round(float(i12.nota_avancado), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra=f"Requisitos Avançados (≥ {p_doc.min_rfs_avancado} RFs e ≥ {p_doc.min_rnfs_avancado} RNFs)",
+                            status="atendido",
+                            impacto_pts=nota,
+                            detalhe=f"Detectados {det.rfs_detectados_qtd} RFs (excelência em {i12.min_rfs_excelencia}) e {det.rnfs_detectados_qtd} RNFs.",
+                        )
+                    )
             elif det.secoes_abnt_detectadas.get("Requisitos (RF / RNF)"):
-                nota = 2.4
+                nota = round(float(i12.nota_pleno_secao), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Seção de Requisitos presente sem atingir mínimos codificados",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe=f"{det.rfs_detectados_qtd}/{p_doc.min_rfs_avancado} RFs e {det.rnfs_detectados_qtd}/{p_doc.min_rnfs_avancado} RNFs.",
+                    )
+                )
             else:
-                nota = 1.2
+                nota = round(float(i12.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Requisitos RF/RNF ausentes ou sem seção identificada",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe=f"Apenas {det.rfs_detectados_qtd} RFs e {det.rnfs_detectados_qtd} RNFs detectados.",
+                    )
+                )
             evidencias = [
-                f"RFs codificados detectados: {det.rfs_detectados_qtd}",
-                f"RNFs codificados detectados: {det.rnfs_detectados_qtd}",
+                f"RFs codificados detectados: {det.rfs_detectados_qtd} (mín. Avançado: {p_doc.min_rfs_avancado} • Excelência: {i12.min_rfs_excelencia})",
+                f"RNFs codificados detectados: {det.rnfs_detectados_qtd} (mín. Avançado: {p_doc.min_rnfs_avancado})",
             ]
             justificativa = (
                 f"Mapeamento de Requisitos Funcionais ({det.rfs_detectados_qtd}) e Não Funcionais ({det.rnfs_detectados_qtd}) na documentação."
             )
 
         elif cod == "1.3":  # Modelagem de BD (3.0)
-            if det.possui_mer_der and det.possui_dicionario_dados and det.sql_tabelas_qtd >= 3:
-                nota = 2.9 if det.sql_tabelas_qtd >= 6 else 2.65
+            i13 = p1.item_1_3
+            dic_ok = True if not i13.exigir_dicionario_dados else bool(det.possui_dicionario_dados)
+            der_aderencia_ok = (
+                True
+                if not det.der_entidades_documentadas
+                else det.sql_correspondencia_der_pct >= float(i13.min_der_aderencia_pct)
+            )
+            if det.possui_mer_der and dic_ok and det.sql_tabelas_qtd >= int(i13.min_tabelas_pleno) and der_aderencia_ok:
+                if det.sql_tabelas_qtd >= int(i13.min_tabelas_avancado):
+                    nota = round(float(i13.nota_completo_avancado), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra=f"Modelagem Completa + ≥ {i13.min_tabelas_avancado} tabelas SQL",
+                            status="atendido",
+                            impacto_pts=nota,
+                            detalhe=f"MER/DER + Dicionário + {det.sql_tabelas_qtd} tabelas (DER↔SQL {det.sql_correspondencia_der_pct:.0f}%).",
+                        )
+                    )
+                else:
+                    nota = round(float(i13.nota_completo_base), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra=f"Modelagem Completa ({det.sql_tabelas_qtd} tabelas, alvo Avançado {i13.min_tabelas_avancado})",
+                            status="atendido",
+                            impacto_pts=nota,
+                            detalhe=f"MER/DER + Dicionário presentes; ≥ {i13.min_tabelas_pleno} tabelas no .sql.",
+                        )
+                    )
             elif det.possui_mer_der or det.possui_dicionario_dados:
-                nota = 2.2
+                nota = round(float(i13.nota_parcial), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Modelagem Parcial (falta Dicionário, nº mín. de tabelas ou aderência DER↔SQL)",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe=(
+                            f"MER/DER={'Sim' if det.possui_mer_der else 'Não'}, Dicionário={'Sim' if det.possui_dicionario_dados else 'Não'} "
+                            f"(exigido={'Sim' if i13.exigir_dicionario_dados else 'Não'}), Tabelas={det.sql_tabelas_qtd}/{i13.min_tabelas_pleno}, "
+                            f"Aderência DER↔SQL={det.sql_correspondencia_der_pct:.0f}% (mín {i13.min_der_aderencia_pct:.0f}%)."
+                        ),
+                    )
+                )
             else:
-                nota = 1.2
+                nota = round(float(i13.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="MER/DER e Dicionário de Dados ausentes",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe=f"Não foram detectadas evidências de modelagem relacional ({det.sql_tabelas_qtd} tabelas no .sql).",
+                    )
+                )
             evidencias = [
                 f"MER/DER na monografia: {'Sim' if det.possui_mer_der else 'Não'}",
-                f"Dicionário de Dados: {'Sim' if det.possui_dicionario_dados else 'Não'}",
-                f"Tabelas físicas no .sql: {det.sql_tabelas_qtd}",
+                f"Dicionário de Dados: {'Sim' if det.possui_dicionario_dados else 'Não'} (exigido: {'Sim' if i13.exigir_dicionario_dados else 'Não'})",
+                f"Tabelas físicas no .sql: {det.sql_tabelas_qtd} (mín Pleno: {i13.min_tabelas_pleno} • Avançado: {i13.min_tabelas_avancado})",
+                f"Correspondência DER ↔ SQL: {det.sql_correspondencia_der_pct:.0f}% (mín {i13.min_der_aderencia_pct:.0f}%)",
             ]
             justificativa = (
                 f"Documentação contempla modelagem relacional alinhada a {det.sql_tabelas_qtd} tabelas no script SQL."
             )
 
         elif cod == "1.4":  # Protótipo & Figma (3.0)
-            if det.links_figma_encontrados:
-                nota = 2.95
+            i14 = p1.item_1_4
+            if det.links_figma_encontrados or (i14.aceitar_telas_sem_link_externo and det.possui_link_figma):
+                nota = round(float(i14.nota_link_direto), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=(
+                            "Link direto Figma encontrado"
+                            if det.links_figma_encontrados
+                            else "Telas/Wireframes aceitos sem link externo (parâmetro ativo)"
+                        ),
+                        status="atendido",
+                        impacto_pts=nota,
+                        detalhe=f"{len(det.links_figma_encontrados)} URL(s) Figma detectadas.",
+                    )
+                )
             elif det.possui_link_figma:
-                nota = 2.55
+                nota = round(float(i14.nota_mencao_telas), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Protótipo/Wireframes descritos no TCC sem URL direta Figma",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe="Seção/menção presente, porém sem link https://figma.com clicável.",
+                    )
+                )
             else:
-                nota = 1.5
+                nota = round(float(i14.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Protótipo e wireframes não localizados",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe="Nem URL do Figma nem capítulo de prototipação foram identificados.",
+                    )
+                )
             evidencias = [
                 f"Menção a Protótipo/Figma/Telas: {'Sim' if det.possui_link_figma else 'Não'}",
-                f"Links diretos Figma: {len(det.links_figma_encontrados)}",
+                f"Links diretos Figma: {len(det.links_figma_encontrados)} (aceita só telas no doc: {'Sim' if i14.aceitar_telas_sem_link_externo else 'Não'})",
             ]
             justificativa = (
                 "Protótipo e fluxos de telas documentados na monografia."
@@ -2096,22 +2314,96 @@ def _calcular_rubricas_deterministicas(
             )
 
         elif cod == "1.5":  # Arquitetura & Stack (3.0)
-            if det.secoes_abnt_detectadas.get("Arquitetura & Stack") and det.zip_stack_detectada:
-                nota = 2.9
-            elif det.zip_stack_detectada:
-                nota = 2.4
+            i15 = p1.item_1_5
+            arch_doc = bool(det.secoes_abnt_detectadas.get("Arquitetura & Stack"))
+            has_stack = bool(det.zip_stack_detectada)
+            if arch_doc and has_stack:
+                nota = round(float(i15.nota_completo), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Arquitetura no TCC + Stack confirmada no código (.zip)",
+                        status="atendido",
+                        impacto_pts=nota,
+                        detalhe=f"Stack detectada: {', '.join(det.zip_stack_detectada)}.",
+                    )
+                )
+            elif has_stack:
+                nota = round(float(i15.nota_completo if not i15.exigir_capitulo_arquitetura else i15.nota_so_codigo), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Stack detectada no código" + (" (sem capítulo específico no TCC)" if arch_doc is False and i15.exigir_capitulo_arquitetura else ""),
+                        status="atendido" if not i15.exigir_capitulo_arquitetura else "parcial",
+                        impacto_pts=nota,
+                        detalhe=f"Stack: {', '.join(det.zip_stack_detectada)} | Capítulo exigido={'Sim' if i15.exigir_capitulo_arquitetura else 'Não'}.",
+                    )
+                )
+            elif arch_doc:
+                nota = round(float(i15.nota_so_doc), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Somente capítulo de Arquitetura no TCC (stack não identificada no ZIP)",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe="Documentação presente, sem evidência de stack no código.",
+                    )
+                )
             else:
-                nota = 1.4
+                nota = round(float(i15.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Arquitetura e Stack ausentes",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe="Capítulo de arquitetura e stack no código não detectados.",
+                    )
+                )
             evidencias = [
                 f"Stack detectada no código: {', '.join(det.zip_stack_detectada) or 'N/A'}",
-                f"Capítulo de Arquitetura no TCC: {'Sim' if det.secoes_abnt_detectadas.get('Arquitetura & Stack') else 'Não'}",
+                f"Capítulo de Arquitetura no TCC: {'Sim' if arch_doc else 'Não'} (exigido: {'Sim' if i15.exigir_capitulo_arquitetura else 'Não'})",
             ]
-            justificativa = f"Arquitetura e justificativa técnica da stack ({', '.join(det.zip_stack_detectada)})."
+            justificativa = f"Arquitetura e justificativa técnica da stack ({', '.join(det.zip_stack_detectada) or 'N/A'})."
 
         elif cod == "1.6":  # Plano de Negócio (3.0)
-            nota = 2.85 if det.possui_plano_negocios else 1.4
+            i16 = p1.item_1_6
+            qtd_sub = len(det.plano_negocios_subtopicos)
+            if det.possui_plano_negocios:
+                if i16.exigir_subtopicos_viabilidade and bool(det.fonte_texto_monografia) and qtd_sub < int(i16.min_subtopicos_avancado):
+                    nota = round(float(i16.nota_parcial), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra=f"Plano de Negócio parcial ({qtd_sub}/{i16.min_subtopicos_avancado} subtópicos exigidos)",
+                            status="parcial",
+                            impacto_pts=nota,
+                            detalhe=f"Subtópicos encontrados: {', '.join(det.plano_negocios_subtopicos) or 'Apenas título de seção'}.",
+                        )
+                    )
+                else:
+                    nota = round(float(i16.nota_completo), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Plano de Negócios e Viabilidade completos",
+                            status="atendido",
+                            impacto_pts=nota,
+                            detalhe=(
+                                f"Subtópicos detectados ({qtd_sub}): {', '.join(det.plano_negocios_subtopicos)}"
+                                if det.plano_negocios_subtopicos
+                                else "Seção de Plano de Negócios & Viabilidade identificada."
+                            ),
+                        )
+                    )
+            else:
+                nota = round(float(i16.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Plano de Negócios/Viabilidade ausente",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe="Não foi encontrada seção de mercado, precificação ou viabilidade.",
+                    )
+                )
             evidencias = [
                 f"Viabilidade/Precificação/Sustentabilidade no TCC: {'Sim' if det.possui_plano_negocios else 'Não'}",
+                f"Subtópicos mapeados ({qtd_sub}/4): {', '.join(det.plano_negocios_subtopicos) or 'N/A'}",
             ]
             justificativa = (
                 "Plano de negócio, público-alvo, precificação e sustentabilidade presentes no documento."
@@ -2120,41 +2412,192 @@ def _calcular_rubricas_deterministicas(
             )
 
         elif cod == "1.7":  # Testes & Relatório (3.0)
-            if det.possui_casos_teste and det.zip_arquivos_teste:
-                nota = 3.0
+            i17 = p1.item_1_7
+            if det.possui_casos_teste and (det.zip_arquivos_teste or not i17.exigir_scripts_teste_zip_para_avancado):
+                nota = round(float(i17.nota_doc_e_codigo), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Documentação de Testes + Scripts no repositório" if det.zip_arquivos_teste else "Seção de Testes no TCC (scripts no ZIP não exigidos neste perfil)",
+                        status="atendido",
+                        impacto_pts=nota,
+                        detalhe=f"Arquivos de teste no ZIP: {len(det.zip_arquivos_teste)}.",
+                    )
+                )
             elif det.possui_casos_teste:
-                nota = 2.55
+                nota = round(float(i17.nota_somente_doc), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Somente documentação/relatório de testes (0 scripts automatizados no ZIP)",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe="Para atingir nota máxima neste perfil, incluir arquivos de teste no .zip.",
+                    )
+                )
+            elif det.zip_arquivos_teste:
+                nota = round(float(i17.nota_somente_codigo), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Somente {len(det.zip_arquivos_teste)} scripts de teste no código (sem seção no TCC)",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe="Faltou relatar os casos de teste na monografia.",
+                    )
+                )
             else:
-                nota = 1.4
+                nota = round(float(i17.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Evidências de testes ausentes no TCC e no ZIP",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe="Nem seção de testes nem arquivos de teste foram encontrados.",
+                    )
+                )
             evidencias = [
                 f"Seção de Testes na monografia: {'Sim' if det.possui_casos_teste else 'Não'}",
-                f"Arquivos de teste no repositório (.zip): {len(det.zip_arquivos_teste)}",
+                f"Arquivos de teste no repositório (.zip): {len(det.zip_arquivos_teste)} (exigido p/ Avançado: {'Sim' if i17.exigir_scripts_teste_zip_para_avancado else 'Não'})",
             ]
             justificativa = (
-                f"Documentação de testes presente ({len(det.zip_arquivos_teste)} scripts de teste automatizado no ZIP)."
+                f"Documentação de testes ({'presente' if det.possui_casos_teste else 'ausente'}) e {len(det.zip_arquivos_teste)} script(s) de teste no ZIP."
             )
 
         elif cod == "1.8":  # Backlog & Cronograma (4.0)
-            nota = 3.75 if det.possui_backlog_cronograma else 2.0
+            i18 = p1.item_1_8
+            if det.possui_backlog_cronograma:
+                ambos_checados = bool(det.backlog_possui_itens and det.cronograma_possui_datas)
+                parcial_ident = bool(det.backlog_possui_itens or det.cronograma_possui_datas)
+                if i18.exigir_backlog_e_cronograma and bool(det.fonte_texto_monografia) and parcial_ident and not ambos_checados:
+                    nota = round(float(i18.nota_parcial), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Backlog e Cronograma parcialmente cobertos",
+                            status="parcial",
+                            impacto_pts=nota,
+                            detalhe=f"Backlog={'Sim' if det.backlog_possui_itens else 'Não'} | Cronograma={'Sim' if det.cronograma_possui_datas else 'Não'}.",
+                        )
+                    )
+                else:
+                    nota = round(float(i18.nota_completo), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Backlog do Produto & Cronograma Ágil documentados",
+                            status="atendido",
+                            impacto_pts=nota,
+                            detalhe=f"Backlog={'Sim' if det.backlog_possui_itens else 'Seção'} | Cronograma={'Sim' if det.cronograma_possui_datas else 'Seção'}.",
+                        )
+                    )
+            else:
+                nota = round(float(i18.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Backlog & Cronograma Ágil ausentes",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe="Não identificada seção de planejamento ágil, sprints ou cronograma.",
+                    )
+                )
             evidencias = [
                 f"Backlog/Cronograma identificado no TCC: {'Sim' if det.possui_backlog_cronograma else 'Não'}",
+                f"Itens de Backlog/Sprints: {'Sim' if det.backlog_possui_itens else 'Não'} | Datas/Etapas de Cronograma: {'Sim' if det.cronograma_possui_datas else 'Não'}",
             ]
             justificativa = "Planejamento ágil, backlog de produto e cronograma documentados."
 
         elif cod == "2.1":  # Backend (APIs) (10.0)
+            i21 = p2.item_2_1
             qtd_back = len(det.zip_arquivos_backend)
             qtd_rotas = len(det.backend_rotas_detectadas)
-            pts_b = 5.2
-            if qtd_back >= 3 or qtd_rotas >= 3:
-                pts_b += 1.6
+            pts_b = float(i21.nota_base)
+            regras_detalhe.append(
+                DetalheRegraRubrica(
+                    regra="Base estrutural de Backend/Serviços",
+                    status="info",
+                    impacto_pts=round(pts_b, 2),
+                    detalhe=f"Pontuação inicial configurada = +{pts_b:.2f} pts.",
+                )
+            )
+            eh_baas = any(
+                k in f"{det.banco_provedor_nuvem} {' '.join(det.zip_stack_detectada)}".lower()
+                for k in ("supabase", "firebase")
+            )
+            if qtd_back >= int(i21.min_modulos_ou_rotas) or qtd_rotas >= int(i21.min_modulos_ou_rotas):
+                pts_b += float(i21.bonus_modulos_rotas)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Módulos/Rotas de API (≥ {i21.min_modulos_ou_rotas})",
+                        status="atendido",
+                        impacto_pts=round(float(i21.bonus_modulos_rotas), 2),
+                        detalhe=f"{qtd_back} arquivos backend e {qtd_rotas} rotas detectadas.",
+                    )
+                )
+            elif i21.reconhecer_baas_serverless and eh_baas:
+                pts_b += float(i21.bonus_baas_serverless)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Arquitetura BaaS / Serverless (Supabase/Firebase)",
+                        status="atendido",
+                        impacto_pts=round(float(i21.bonus_baas_serverless), 2),
+                        detalhe="Bônus aplicado via reconhecimento de API BaaS sem necessidade de servidor tradicional.",
+                    )
+                )
+            else:
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Módulos/Rotas abaixo do mínimo ({i21.min_modulos_ou_rotas})",
+                        status="parcial",
+                        impacto_pts=0.0,
+                        detalhe=f"{qtd_back} arquivos backend e {qtd_rotas} rotas detectadas.",
+                    )
+                )
             if det.backend_possui_auth:
-                pts_b += 1.2
+                pts_b += float(i21.bonus_auth)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Autenticação & Controle de Sessão",
+                        status="atendido",
+                        impacto_pts=round(float(i21.bonus_auth), 2),
+                        detalhe="Fluxo de autenticação identificado no código.",
+                    )
+                )
+            else:
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Autenticação não detectada",
+                        status="parcial",
+                        impacto_pts=0.0,
+                        detalhe="Não deixou de pontuar a base, mas não recebeu bônus de Auth.",
+                    )
+                )
             if det.backend_possui_validacao:
-                pts_b += 0.8
+                pts_b += float(i21.bonus_validacao)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Validação de Inputs / Schemas",
+                        status="atendido",
+                        impacto_pts=round(float(i21.bonus_validacao), 2),
+                        detalhe="Sanitização ou validação de payload detectada.",
+                    )
+                )
             if det.backend_possui_tratamento_erro:
-                pts_b += 0.7
+                pts_b += float(i21.bonus_tratamento_erro)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Tratamento de Erros / Try-Catch / HTTP Status",
+                        status="atendido",
+                        impacto_pts=round(float(i21.bonus_tratamento_erro), 2),
+                        detalhe="Blocos de tratamento de exceções detectados.",
+                    )
+                )
             if det.zip_alertas_seguranca and p_dep.penalizar_alerta_seguranca_backend:
-                pts_b = max(4.5, pts_b - float(p_dep.desconto_alerta_seguranca_backend))
+                antes_seg = pts_b
+                pts_b = max(float(i21.piso_com_alerta_seguranca), pts_b - float(p_dep.desconto_alerta_seguranca_backend))
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Alertas de Segurança no Código ({len(det.zip_alertas_seguranca)})",
+                        status="penalizado",
+                        impacto_pts=round(pts_b - antes_seg, 2),
+                        detalhe=f"{'; '.join(det.zip_alertas_seguranca[:2])} (piso {i21.piso_com_alerta_seguranca:.1f}).",
+                    )
+                )
             nota = round(min(10.0, pts_b), 2)
             evidencias = [
                 f"Módulos Backend/Serviços: {qtd_back} | Rotas/Ações API detectadas: {qtd_rotas}",
@@ -2166,17 +2609,67 @@ def _calcular_rubricas_deterministicas(
             )
 
         elif cod == "2.2":  # Frontend (UI/UX) (10.0)
+            i22 = p2.item_2_2
             qtd_front = len(det.zip_arquivos_frontend)
             qtd_pags = len(det.frontend_paginas_detectadas)
-            pts_f = 5.5
-            if qtd_front >= 6 or qtd_pags >= 4:
-                pts_f += 2.0
-            elif qtd_front >= 2 or qtd_pags >= 2:
-                pts_f += 1.2
+            pts_f = float(i22.nota_base)
+            regras_detalhe.append(
+                DetalheRegraRubrica(
+                    regra="Base estrutural Frontend UI/UX",
+                    status="info",
+                    impacto_pts=round(pts_f, 2),
+                    detalhe=f"Pontuação inicial configurada = +{pts_f:.2f} pts.",
+                )
+            )
+            if qtd_front >= int(i22.min_arquivos_avancado) or qtd_pags >= int(i22.min_paginas_avancado):
+                pts_f += float(i22.bonus_estrutura_avancado)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Estrutura Avançada (≥ {i22.min_arquivos_avancado} arqs ou ≥ {i22.min_paginas_avancado} págs)",
+                        status="atendido",
+                        impacto_pts=round(float(i22.bonus_estrutura_avancado), 2),
+                        detalhe=f"{qtd_front} arquivos frontend e {qtd_pags} páginas identificadas.",
+                    )
+                )
+            elif qtd_front >= int(i22.min_arquivos_pleno) or qtd_pags >= int(i22.min_paginas_pleno):
+                pts_f += float(i22.bonus_estrutura_pleno)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Estrutura Plena (≥ {i22.min_arquivos_pleno} arqs ou ≥ {i22.min_paginas_pleno} págs)",
+                        status="parcial",
+                        impacto_pts=round(float(i22.bonus_estrutura_pleno), 2),
+                        detalhe=f"{qtd_front} arquivos e {qtd_pags} páginas (Avançado requer {i22.min_arquivos_avancado}/{i22.min_paginas_avancado}).",
+                    )
+                )
+            else:
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Poucas telas/componentes UI detectados",
+                        status="penalizado",
+                        impacto_pts=0.0,
+                        detalhe=f"{qtd_front} arquivos frontend e {qtd_pags} páginas detectadas.",
+                    )
+                )
             if det.frontend_possui_responsividade:
-                pts_f += 1.0
+                pts_f += float(i22.bonus_responsividade)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Responsividade Mobile/Desktop",
+                        status="atendido",
+                        impacto_pts=round(float(i22.bonus_responsividade), 2),
+                        detalhe="Breakpoints responsivos / media queries detectados.",
+                    )
+                )
             if det.frontend_possui_chamadas_api:
-                pts_f += 1.0
+                pts_f += float(i22.bonus_integracao_api)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Integração Frontend ↔ API/Banco",
+                        status="atendido",
+                        impacto_pts=round(float(i22.bonus_integracao_api), 2),
+                        detalhe="Consumo real de endpoints/SDK de banco no frontend.",
+                    )
+                )
             nota = round(min(10.0, pts_f), 2)
             evidencias = [
                 f"Telas/Páginas UI: {qtd_pags} ({', '.join(det.frontend_paginas_detectadas[:5]) or 'N/A'})",
@@ -2186,13 +2679,7 @@ def _calcular_rubricas_deterministicas(
             justificativa = f"Interface com {qtd_pags} páginas/telas e integração à camada de dados/APIs verificada."
 
         elif cod == "2.3":  # Banco de Dados Físico (10.0)
-            # Avalia:
-            # 1. Estrutura do arquivo .sql (DER, PK, FK, índices) e consumo efetivo pelo código (CRUD)
-            # 2. Registros no .sql (abatimento proporcional quando 0 ou parcial, mantendo Pleno se o BD online está ativo)
-            # 3. Persistência fora do BD:
-            #    - `cache_espelho_bd` (cache de tabela ativa no BD / auth.updateUser): 0 penalidade (alerta informativo + listagem)
-            #    - `exclusivo_fora_bd` secundário (tabelas principais no BD online): desconto moderado (1.0 + 0.4 * qtd, máx 2.5, piso 5.0)
-            #    - Severa (JSON local substituindo SELECT ou maioria/entidades centrais só em localStorage): Insuficiente (< 5.0)
+            i23 = p2.item_2_3
             tabelas_sem_reg = [t for t, qtd in det.sql_inserts_por_tabela.items() if qtd == 0]
             tem_todas_tabelas_com_reg = (det.sql_tabelas_qtd > 0 and len(tabelas_sem_reg) == 0)
 
@@ -2209,54 +2696,172 @@ def _calcular_rubricas_deterministicas(
 
             desconto_sql_desc = ""
             if det.sql_tabelas_qtd == 0:
-                nota_base = 2.0
+                nota_base = float(i23.nota_sem_tabelas_sql)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Nenhuma tabela CREATE TABLE encontrada no .sql",
+                        status="penalizado",
+                        impacto_pts=round(nota_base, 2),
+                        detalhe=f"Base atribuída = {nota_base:.2f} pts.",
+                    )
+                )
             elif tem_banco_nuvem_reconhecido:
-                nota_base = 9.4
+                nota_base = float(i23.nota_bd_online_base)
                 if det.sql_total_registros_inseridos == 0:
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Banco de Dados Online Reconhecido (base)",
+                            status="atendido",
+                            impacto_pts=round(nota_base, 2),
+                            detalhe=f"Provedor/Host: {det.banco_provedor_nuvem or det.bd_config_host_detectado or 'Cloud/VM'}.",
+                        )
+                    )
                     desc_zero = 0.0 if p_bd.tolerar_sql_sem_inserts_se_bd_online else float(p_bd.desconto_sql_zero_inserts)
                     if desc_zero > 0:
+                        antes = nota_base
                         nota_base = max(4.5, round(nota_base - desc_zero, 2))
                         desconto_sql_desc = f"Abatimento proporcional de -{desc_zero:.2f} pt por 0 registros INSERT no .sql".replace(".", ",")
+                        regras_detalhe.append(
+                            DetalheRegraRubrica(
+                                regra="Script .sql sem registros INSERT INTO",
+                                status="penalizado",
+                                impacto_pts=round(nota_base - antes, 2),
+                                detalhe=desconto_sql_desc,
+                            )
+                        )
                     else:
                         desconto_sql_desc = "0 registros INSERT no .sql tolerados por parâmetro (BD online ativo)"
+                        regras_detalhe.append(
+                            DetalheRegraRubrica(
+                                regra="0 INSERTs no .sql tolerados por parâmetro",
+                                status="info",
+                                impacto_pts=0.0,
+                                detalhe="BD online ativo dispensa massa no script nesta configuração.",
+                            )
+                        )
                 elif len(tabelas_sem_reg) > 0:
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Banco de Dados Online Reconhecido (base)",
+                            status="atendido",
+                            impacto_pts=round(nota_base, 2),
+                            detalhe=f"{det.sql_tabelas_qtd} tabelas no DDL.",
+                        )
+                    )
                     desc_parcial = (
                         0.0
                         if p_bd.tolerar_sql_sem_inserts_se_bd_online
                         else min(float(p_bd.teto_desconto_parcial_inserts), round(float(p_bd.desconto_tabela_sem_insert) * len(tabelas_sem_reg), 2))
                     )
                     if desc_parcial > 0:
+                        antes = nota_base
                         nota_base = max(5.0, round(nota_base - desc_parcial, 2))
                         desconto_sql_desc = f"Abatimento proporcional de -{desc_parcial:.2f} pt por {len(tabelas_sem_reg)} tabela(s) sem INSERT no .sql"
+                        regras_detalhe.append(
+                            DetalheRegraRubrica(
+                                regra=f"{len(tabelas_sem_reg)} tabela(s) sem INSERT no .sql",
+                                status="penalizado",
+                                impacto_pts=round(nota_base - antes, 2),
+                                detalhe=f"-{p_bd.desconto_tabela_sem_insert:.2f}/tabela até teto de -{p_bd.teto_desconto_parcial_inserts:.2f} pt.",
+                            )
+                        )
                 else:
-                    nota_base = 9.8 if (det.sql_possui_rls or det.sql_possui_indices) else 9.4
+                    nota_base = float(i23.nota_bd_online_com_rls_indices) if (det.sql_possui_rls or det.sql_possui_indices) else float(i23.nota_bd_online_base)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Banco Online + Script SQL Povoado" + (" + RLS/Índices" if (det.sql_possui_rls or det.sql_possui_indices) else ""),
+                            status="atendido",
+                            impacto_pts=round(nota_base, 2),
+                            detalhe=f"{det.sql_total_registros_inseridos} INSERTs em todas as {det.sql_tabelas_qtd} tabelas.",
+                        )
+                    )
             elif tem_todas_tabelas_com_reg:
-                nota_base = 9.8 if (det.sql_possui_rls or det.sql_possui_indices) else 9.2
+                nota_base = float(i23.nota_bd_online_com_rls_indices) if (det.sql_possui_rls or det.sql_possui_indices) else 9.2
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Script SQL completo e totalmente povoado",
+                        status="atendido",
+                        impacto_pts=round(nota_base, 2),
+                        detalhe=f"{det.sql_total_registros_inseridos} registros inseridos.",
+                    )
+                )
             elif det.sql_total_registros_inseridos > 0:
-                nota_base = 7.0
+                nota_base = float(i23.nota_sql_local_com_inserts)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Script SQL local com inserções parciais (sem BD online confirmado)",
+                        status="parcial",
+                        impacto_pts=round(nota_base, 2),
+                        detalhe=f"{det.sql_total_registros_inseridos} registros; {len(tabelas_sem_reg)} tabela(s) vazia(s).",
+                    )
+                )
             else:
-                nota_base = 5.0
+                nota_base = float(i23.nota_sql_sem_inserts_offline)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Script SQL offline sem registros INSERT",
+                        status="parcial",
+                        impacto_pts=round(nota_base, 2),
+                        detalhe=f"{det.sql_tabelas_qtd} tabelas sem dados iniciais nem BD online.",
+                    )
+                )
 
             if not tem_banco_nuvem_reconhecido and det.sql_tabelas_qtd > 0 and det.tabelas_sql_gravadas_pelo_codigo_qtd == 0 and det.tabelas_sql_consumidas_pelo_codigo_qtd == 0:
-                nota_base = max(2.5, nota_base - 3.0)
+                antes_crud = nota_base
+                nota_base = max(2.5, round(nota_base - float(i23.desconto_sem_uso_crud_codigo), 2))
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Tabelas SQL sem consumo CRUD identificado no código",
+                        status="penalizado",
+                        impacto_pts=round(nota_base - antes_crud, 2),
+                        detalhe=f"Desconto configurado de -{i23.desconto_sem_uso_crud_codigo:.2f} pt.",
+                    )
+                )
 
             p_info_23 = _avaliar_persistencia_fora_bd(det)
             if p_info_23["severa"] and (not p_info_23["usa_json"] or p_bd.penalizar_json_local_servidor):
-                nota = min(3.8, max(2.0, round(nota_base - 5.5, 2)))
+                antes_sev = nota_base
+                nota = min(float(i23.teto_persistencia_severa), max(2.0, round(nota_base - float(i23.desconto_persistencia_severa), 2)))
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Persistência Severa Fora do BD (entidades principais em localStorage/JSON)",
+                        status="penalizado",
+                        impacto_pts=round(nota - antes_sev, 2),
+                        detalhe=f"Desconto -{i23.desconto_persistencia_severa:.2f} e teto máx {i23.teto_persistencia_severa:.2f} pts.",
+                    )
+                )
             elif p_info_23["moderada"] and p_bd.penalizar_localstorage_moderado:
+                antes_mod = nota_base
                 desconto_mod = min(
                     float(p_bd.desconto_localstorage_teto),
                     round(float(p_bd.desconto_localstorage_base) + float(p_bd.desconto_localstorage_por_chave) * p_info_23["qtd_exclusivos"], 2),
                 )
                 nota = max(5.0, round(nota_base - desconto_mod, 2)) if nota_base >= 5.0 else round(max(2.0, nota_base - desconto_mod), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Persistência Secundária em localStorage ({p_info_23['qtd_exclusivos']} chave(s))",
+                        status="penalizado",
+                        impacto_pts=round(nota - antes_mod, 2),
+                        detalhe=f"Base -{p_bd.desconto_localstorage_base:.2f} + {p_bd.desconto_localstorage_por_chave:.2f}/chave (teto -{p_bd.desconto_localstorage_teto:.2f}, piso Pleno 5.0).",
+                    )
+                )
             else:
                 nota = round(nota_base, 2)
+                if p_info_23["somente_cache"]:
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra="Chaves localStorage classificadas apenas como cache/espelho ou whitelist",
+                            status="info",
+                            impacto_pts=0.0,
+                            detalhe=f"0 penalidade ({', '.join(p_info_23['descricoes_cache'][:3])}).",
+                        )
+                    )
 
             if p_info_23["descricoes_todos"]:
                 if p_info_23["severa"]:
                     rotulo_fora_bd = "PENALIDADE SEVERA APLICADA (Insuficiente)"
                 elif p_info_23["moderada"]:
-                    rotulo_fora_bd = f"DESCONTO MODERADO APLICADO (-{min(2.5, 1.0 + 0.4 * p_info_23['qtd_exclusivos']):.2f} pt; nível Pleno preservado)"
+                    rotulo_fora_bd = f"DESCONTO MODERADO APLICADO (-{min(float(p_bd.desconto_localstorage_teto), float(p_bd.desconto_localstorage_base) + float(p_bd.desconto_localstorage_por_chave) * p_info_23['qtd_exclusivos']):.2f} pt; nível Pleno preservado)"
                 else:
                     rotulo_fora_bd = "APENAS CACHE/ESPELHO DO BD (0 penalidade — conferir itens abaixo)"
                 linha_fora_bd = f"Persistência fora do BD ({rotulo_fora_bd}): {' ; '.join(p_info_23['descricoes_todos'])}"
@@ -2300,10 +2905,7 @@ def _calcular_rubricas_deterministicas(
                 )
 
         elif cod == "2.4":  # Deploy Online & Execução em Nuvem (5.0)
-            # Avalia:
-            # 1. Se foi realizado o deploy do sistema e está funcional (deploy online HTTP 200)
-            # 2. Se existe o BD online e ativo, e se o sistema aponta para ele
-            # 3. Penalidade: Se não existir BD online ou o sistema não apontar para ele, abate do 2.4!
+            i24 = p2.item_2_4
             tem_bd_online_ativo = bool(
                 (det.banco_provedor_nuvem
                 and det.banco_url_detectada
@@ -2321,14 +2923,46 @@ def _calcular_rubricas_deterministicas(
             )
 
             if deploy_considerado_ok and tem_bd_online_ativo:
-                nota = 4.8 if det.deploy_tempo_ms < 2500 else 4.4
+                rapido = det.deploy_tempo_ms < int(i24.tempo_max_rapido_ms)
+                nota = round(float(i24.nota_deploy_e_bd_rapido if rapido else i24.nota_deploy_e_bd_lento), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Deploy Online + BD Online Integrado" + (" (Resposta Rápida)" if rapido else f" (Latência ≥ {i24.tempo_max_rapido_ms}ms)"),
+                        status="atendido" if rapido else "parcial",
+                        impacto_pts=nota,
+                        detalhe=f"HTTP {det.deploy_status_http} ({det.deploy_tempo_ms} ms) • {det.tabelas_sql_presentes_online_qtd}/{det.sql_tabelas_qtd} tabelas online.",
+                    )
+                )
             elif deploy_considerado_ok and not tem_bd_online_ativo:
-                # Deploy funcional, mas NÃO existe BD online ou o sistema não aponta para ele -> ABATE DO 2.4!
-                nota = 2.2
+                nota = round(float(i24.nota_deploy_sem_bd_online), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Deploy acessível sem BD online ativo integrado",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe=f"Aplicação respondeu HTTP {det.deploy_status_http}, porém sem BD online validado (nota configurada={nota:.2f}).",
+                    )
+                )
             elif det.deploy_url:
-                nota = 2.0
+                nota = round(float(i24.nota_deploy_offline), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="URL de Deploy informada, mas inacessível/bloqueada",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe=f"HTTP {det.deploy_status_http} | Anti-bot tolerado={'Sim' if p_dep.tratar_antibot_ou_403_como_aviso else 'Não'}.",
+                    )
+                )
             else:
-                nota = 1.0
+                nota = round(float(i24.nota_sem_url_deploy), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="URL de Deploy ausente no links.txt",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe="Nenhum endpoint publicado foi informado.",
+                    )
+                )
 
             evidencias = [
                 f"Deploy do Sistema: {det.deploy_provedor} ({det.deploy_url or 'Ausente'}) — HTTP {det.deploy_status_http} ({det.deploy_tempo_ms} ms)",
@@ -2340,36 +2974,117 @@ def _calcular_rubricas_deterministicas(
                 f"{det.deploy_diagnostico} "
                 + (
                     "Sistema publicado e funcional apontando para banco de dados online ativo."
-                    if (det.deploy_online_ok and tem_bd_online_ativo)
+                    if (deploy_considerado_ok and tem_bd_online_ativo)
                     else "PENALIDADE APLICADA: Banco de dados online não identificado, inativo ou o deploy não aponta para as tabelas na nuvem, abatendo pontos da rubrica 2.4."
-                    if det.deploy_online_ok
+                    if deploy_considerado_ok
                     else "Deploy inacessível ou não publicado."
                 )
             )
 
         elif cod == "2.5":  # GitHub & README (5.0)
+            i25 = p2.item_2_5
             if det.github_online_ok and det.github_sistema_funcional and (det.zip_possui_readme or det.github_readme_online):
-                nota = 4.85 if det.zip_readme_tamanho > 1000 else 4.4
+                readme_grande = det.zip_readme_tamanho > int(i25.min_readme_bytes_completo)
+                nota = round(float(i25.nota_completo_avancado if readme_grande else i25.nota_completo_base), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="GitHub Online + Código Funcional + README" + (f" (> {i25.min_readme_bytes_completo}B)" if readme_grande else " (enxuto)"),
+                        status="atendido",
+                        impacto_pts=nota,
+                        detalhe=f"README {det.zip_readme_tamanho} bytes | SHA {det.github_ultimo_commit_sha or 'N/A'}.",
+                    )
+                )
             elif det.github_online_ok and (det.zip_possui_readme or det.github_readme_online):
-                nota = 4.3
+                nota = round(float(i25.nota_github_e_readme_simples), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="GitHub Online + README presente",
+                        status="atendido",
+                        impacto_pts=nota,
+                        detalhe="Repositório acessível com documentação README.",
+                    )
+                )
             elif det.zip_possui_readme and not det.github_url:
-                nota = 2.2  # Insuficiente — Link do GitHub ausente no links.txt
+                nota = round(float(i25.nota_sem_link_github if i25.penalizar_github_ausente_no_links else i25.nota_github_e_readme_simples), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Link do GitHub ausente no links.txt (README presente no ZIP)",
+                        status="penalizado" if i25.penalizar_github_ausente_no_links else "parcial",
+                        impacto_pts=nota,
+                        detalhe="Faltou informar github: no arquivo de links.",
+                    )
+                )
             elif det.github_online_ok:
-                nota = 3.7
+                nota = round(float(i25.nota_sem_readme), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="GitHub Online sem README.md documentado",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe="Repositório acessível sem README claro.",
+                    )
+                )
             else:
-                nota = 1.8
+                nota = round(float(i25.nota_ausente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Repositório GitHub inacessível ou ausente",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe="Não foi possível validar o repositório remoto.",
+                    )
+                )
+
+            # Aplica limiares configuráveis de commits quando disponíveis sem rate-limit
+            if det.github_online_ok and not det.github_rate_limited and det.github_commits_total > 0:
+                if det.github_commits_total >= int(p_dep.min_commits_avancado) and float(i25.bonus_commits_avancado) > 0:
+                    antes_c = nota
+                    nota = round(min(5.0, nota + float(i25.bonus_commits_avancado)), 2)
+                    if nota > antes_c:
+                        regras_detalhe.append(
+                            DetalheRegraRubrica(
+                                regra=f"Histórico Git Avançado ({det.github_commits_total} ≥ {p_dep.min_commits_avancado} commits)",
+                                status="atendido",
+                                impacto_pts=round(nota - antes_c, 2),
+                                detalhe=f"Bônus por constância de commits (+{i25.bonus_commits_avancado:.2f} pt).",
+                            )
+                        )
+                elif det.github_commits_total < int(p_dep.min_commits_pleno) and float(i25.desconto_poucos_commits) > 0:
+                    antes_c = nota
+                    nota = round(max(1.5, nota - float(i25.desconto_poucos_commits)), 2)
+                    regras_detalhe.append(
+                        DetalheRegraRubrica(
+                            regra=f"Histórico Git Reduzido ({det.github_commits_total} < {p_dep.min_commits_pleno} commits)",
+                            status="penalizado",
+                            impacto_pts=round(nota - antes_c, 2),
+                            detalhe=f"Desconto por baixa frequência de commits (-{i25.desconto_poucos_commits:.2f} pt).",
+                        )
+                    )
+
             evidencias = [
                 f"URL GitHub: {det.github_url or 'EM BRANCO / AUSENTE'}",
-                f"Sistema funcional no repositório: {'Sim' if det.github_sistema_funcional else 'Verificar'} | SHA: {det.github_ultimo_commit_sha or 'N/A'}",
-                f"README.md no projeto: {'Sim' if det.zip_possui_readme else 'Não'} ({det.zip_readme_tamanho} bytes)",
+                f"Sistema funcional no repositório: {'Sim' if det.github_sistema_funcional else 'Verificar'} | Commits: {det.github_commits_total} | SHA: {det.github_ultimo_commit_sha or 'N/A'}",
+                f"README.md no projeto: {'Sim' if det.zip_possui_readme else 'Não'} ({det.zip_readme_tamanho} bytes, alvo {i25.min_readme_bytes_completo}B)",
             ]
             justificativa = det.github_estrutura_diagnostico or det.github_diagnostico
 
         elif cod == "3.1":  # Arguição do Código / Sabatina Técnica (6.0 - Individual — Inicia Vazio/Pendente!)
+            i31 = p3.item_3_1
             nota = 0.0
             nivel_forcado = "Pendente"
             evidencias = [
                 "PREENCHIMENTO OBRIGATÓRIO NA BANCA AO VIVO: Avalie o domínio tecnológico individual de cada aluno na tabela abaixo."
+            ]
+            regras_detalhe = [
+                DetalheRegraRubrica(
+                    regra="Avaliação Presencial Individual (inicia Pendente = 0,00)",
+                    status="info",
+                    impacto_pts=0.0,
+                    detalhe=(
+                        f"{i31.qtd_perguntas_geradas} perguntas geradas • Referências rápidas: "
+                        f"Insuficiente={i31.pct_sugerido_insuficiente:.0f}%, Pleno={i31.pct_sugerido_pleno:.0f}%, Avançado={i31.pct_sugerido_avancado:.0f}%."
+                    ),
+                )
             ]
             justificativa = (
                 "Item presencial obrigatório (6,0 pts): Inicia VAZIO (Pendente). Selecione o nível (Insuficiente, Pleno ou Avançado) "
@@ -2377,34 +3092,90 @@ def _calcular_rubricas_deterministicas(
             )
 
         elif cod == "3.2":  # Pitch do Grupo (5.0 — Inicia Vazio/Pendente!)
+            i32 = p3.item_3_2
             nota = 0.0
             nivel_forcado = "Pendente"
             evidencias = [
-                "PREENCHIMENTO OBRIGATÓRIO NA BANCA AO VIVO: Avalie coesão da equipe, síntese, postura e tempo de apresentação (15-20 min)."
+                f"PREENCHIMENTO OBRIGATÓRIO NA BANCA AO VIVO: Tempo alvo {i32.tempo_minimo_min}–{i32.tempo_maximo_min} min; avalie coesão, síntese e postura."
+            ]
+            regras_detalhe = [
+                DetalheRegraRubrica(
+                    regra=f"Pitch ao Vivo do Grupo (Tempo alvo: {i32.tempo_minimo_min} a {i32.tempo_maximo_min} min)",
+                    status="info",
+                    impacto_pts=0.0,
+                    detalhe=f"Critérios guia ativos: {' • '.join(i32.criterios_guia_avaliador[:4]) or 'Padrão'}.",
+                )
             ]
             justificativa = (
-                "Item presencial obrigatório (5,0 pts): Inicia VAZIO (Pendente). Preencha durante/após a apresentação ao vivo da equipe."
+                f"Item presencial obrigatório (5,0 pts): Inicia VAZIO (Pendente). Tempo alvo de {i32.tempo_minimo_min}–{i32.tempo_maximo_min} min."
             )
 
         elif cod == "3.3":  # Material de Slides (4.0)
-            etapas_ok = sum(1 for v in det.slides_etapas_roteiro.values() if v)
-            total_etapas = max(1, len(det.slides_etapas_roteiro))
-            obj = (det.slides_objetividade_nivel or "").lower()
-            if det.slides_qtd >= 7 and etapas_ok >= 6 and ("excelente" in obj or "boa" in obj):
-                nota = 3.9 if "excelente" in obj else 3.65
-            elif det.slides_qtd >= 7 and etapas_ok >= 5:
-                nota = 3.35
-            elif det.slides_qtd >= 5 and "insuficiente" not in obj:
-                nota = 2.95
+            i33 = p3.item_3_3
+            etapas_obr = i33.etapas_obrigatorias_roteiro or list(det.slides_etapas_roteiro.keys())
+            if det.slides_etapas_roteiro and etapas_obr:
+                etapas_ok = sum(1 for k in etapas_obr if det.slides_etapas_roteiro.get(k, False))
+                total_etapas = max(1, len(etapas_obr))
             else:
-                nota = 1.8
+                etapas_ok = sum(1 for v in det.slides_etapas_roteiro.values() if v)
+                total_etapas = max(1, len(det.slides_etapas_roteiro))
+            obj = (det.slides_objetividade_nivel or "").lower()
+            excesso_pal = det.slides_media_palavras_por_slide > float(i33.max_palavras_media_slide)
+            min_sl_av = int(p_dep.min_slides_avancado)
+            min_sl_pl = int(i33.min_slides_pleno)
+
+            if det.slides_qtd >= max(1, min_sl_av - 1) and etapas_ok >= int(i33.min_etapas_avancado) and ("excelente" in obj or "boa" in obj) and not excesso_pal:
+                nota = round(float(i33.nota_excelente if "excelente" in obj else i33.nota_boa), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Slides Avançados ({det.slides_qtd} slides, {etapas_ok}/{total_etapas} etapas, '{det.slides_objetividade_nivel}')",
+                        status="atendido",
+                        impacto_pts=nota,
+                        detalhe=f"Média {det.slides_media_palavras_por_slide:.1f} palavras/slide (limite {i33.max_palavras_media_slide}).",
+                    )
+                )
+            elif det.slides_qtd >= max(1, min_sl_av - 1) and etapas_ok >= int(i33.min_etapas_pleno):
+                nota = round(float(i33.nota_regular), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Slides Regulares/Plenos ({etapas_ok}/{total_etapas} etapas obrigatórias)",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe=(
+                            f"Excesso de texto ({det.slides_media_palavras_por_slide:.1f} > {i33.max_palavras_media_slide} palavras/slide)."
+                            if excesso_pal
+                            else f"Cobertura {etapas_ok}/{total_etapas} etapas (Avançado requer ≥ {i33.min_etapas_avancado})."
+                        ),
+                    )
+                )
+            elif det.slides_qtd >= min_sl_pl and "insuficiente" not in obj:
+                nota = round(float(i33.nota_minima_pleno), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra=f"Slides Mínimos ({det.slides_qtd} ≥ {min_sl_pl} slides)",
+                        status="parcial",
+                        impacto_pts=nota,
+                        detalhe=f"Apenas {etapas_ok}/{total_etapas} etapas do roteiro cobertas.",
+                    )
+                )
+            else:
+                nota = round(float(i33.nota_insuficiente), 2)
+                regras_detalhe.append(
+                    DetalheRegraRubrica(
+                        regra="Slides abaixo dos critérios mínimos ou vazios",
+                        status="penalizado",
+                        impacto_pts=nota,
+                        detalhe=f"{det.slides_qtd} slides (mín Pleno {min_sl_pl}) e {etapas_ok}/{total_etapas} etapas.",
+                    )
+                )
+            falt_etapas = [k for k in etapas_obr if not det.slides_etapas_roteiro.get(k, False)] if det.slides_etapas_roteiro else list(det.slides_etapas_faltantes)
             evidencias = [
-                f"Total de slides: {det.slides_qtd} (Fonte: {det.slides_fonte_texto or 'PPTX/PDF'})",
-                f"Qualidade & Objetividade: {det.slides_objetividade_nivel or 'N/A'} ({det.slides_media_palavras_por_slide:.1f} palavras/slide, {det.slides_imagens_qtd} imagens)",
-                f"Etapas do roteiro cobertas: {etapas_ok}/{total_etapas}" + (f" | Faltantes: {', '.join(det.slides_etapas_faltantes)}" if det.slides_etapas_faltantes else " (Todas cobertas)"),
+                f"Total de slides: {det.slides_qtd} (Fonte: {det.slides_fonte_texto or 'PPTX/PDF'} • Alvo Avançado: {min_sl_av})",
+                f"Qualidade & Objetividade: {det.slides_objetividade_nivel or 'N/A'} ({det.slides_media_palavras_por_slide:.1f} palavras/slide [máx {i33.max_palavras_media_slide}], {det.slides_imagens_qtd} imagens)",
+                f"Etapas obrigatórias cobertas: {etapas_ok}/{total_etapas}" + (f" | Faltantes: {', '.join(falt_etapas)}" if falt_etapas else " (Todas cobertas)"),
             ]
             justificativa = det.slides_qualidade_resumo or (
-                f"Apresentação com {det.slides_qtd} slides cobrindo {etapas_ok}/{total_etapas} tópicos exigidos no Roteiro de Banca."
+                f"Apresentação com {det.slides_qtd} slides cobrindo {etapas_ok}/{total_etapas} tópicos obrigatórios do Roteiro de Banca."
             )
 
         elif cod == "4.1":  # Relatórios de Sprint (8.0 - Individual extraído do PDF)
@@ -2412,6 +3183,14 @@ def _calcular_rubricas_deterministicas(
             evidencias = [
                 f"Média do grupo extraída do PDF oficial de entregas semanais: {nota:.2f} / 8,00 pts",
                 "Nota individual exata aplicada a cada aluno na Tabela de Consolidação Final.",
+            ]
+            regras_detalhe = [
+                DetalheRegraRubrica(
+                    regra="Importação Direta dos PDFs Oficiais de Entregas Semanais",
+                    status="atendido",
+                    impacto_pts=nota,
+                    detalhe=f"Retenção por Insuficiente no P4: {'Ativada' if p4.reter_nota_por_insuficiente_p4 else 'Desativada (Diretriz SENAI)'}.",
+                )
             ]
             justificativa = (
                 f"Pontuação carregada automaticamente do relatório oficial da turma (Média do grupo: {nota:.2f}/8,00 pts)."
@@ -2422,6 +3201,14 @@ def _calcular_rubricas_deterministicas(
             evidencias = [
                 f"Média do grupo extraída do PDF oficial de participação em aula: {nota:.2f} / 7,00 pts",
                 "Nota individual exata aplicada a cada aluno na Tabela de Consolidação Final.",
+            ]
+            regras_detalhe = [
+                DetalheRegraRubrica(
+                    regra="Importação Direta dos PDFs Oficiais de Frequência e Participação",
+                    status="atendido",
+                    impacto_pts=nota,
+                    detalhe=f"Retenção por Insuficiente no P4: {'Ativada' if p4.reter_nota_por_insuficiente_p4 else 'Desativada (Diretriz SENAI)'}.",
+                )
             ]
             justificativa = (
                 f"Pontuação carregada automaticamente do relatório oficial de presença/participação da turma (Média do grupo: {nota:.2f}/7,00 pts)."
@@ -2440,6 +3227,7 @@ def _calcular_rubricas_deterministicas(
                 nivel_sugerido_ia=nivel,
                 justificativa_ia=justificativa,
                 evidencias=evidencias,
+                detalhamento_regras=regras_detalhe,
                 editado_manualmente=False,
             )
         )
@@ -2550,7 +3338,48 @@ def _gerar_perguntas_arguicao(
         )
     )
 
-    return perguntas
+    # 5. Entendimento de Interface, Estado no Frontend e Integração com API (quando configurado >= 5)
+    perguntas.append(
+        PerguntaArguicao(
+            integrante_sugerido=nomes[0 % len(nomes)],
+            categoria="Frontend, Estado & Experiência do Usuário",
+            arquivo_referencia=f"Telas detectadas: {len(det.frontend_paginas_detectadas)}",
+            trecho_codigo=(
+                f"Páginas UI: {', '.join(det.frontend_paginas_detectadas[:5]) or 'N/A'}\n"
+                f"Responsividade: {'Sim' if det.frontend_possui_responsividade else 'Verificar'}"
+            ),
+            pergunta=(
+                "Como as telas atualizam os dados em tempo real após uma ação do usuário (criar, editar ou excluir) "
+                "e como o projeto garante boa experiência em dispositivos móveis?"
+            ),
+            resposta_esperada=(
+                "Explicar gerenciamento de estado na UI, atualização após resposta da API/banco e uso de layout responsivo."
+            ),
+        )
+    )
+
+    # 6. Entendimento de Qualidade, Validação de Dados e Testes (quando configurado == 6)
+    perguntas.append(
+        PerguntaArguicao(
+            integrante_sugerido=nomes[1 % len(nomes)],
+            categoria="Qualidade, Validação & Manutenibilidade",
+            arquivo_referencia=f"Testes no ZIP: {len(det.zip_arquivos_teste)}",
+            trecho_codigo=(
+                f"Validação backend: {'Sim' if det.backend_possui_validacao else 'Não'}\n"
+                f"Tratamento de erros: {'Sim' if det.backend_possui_tratamento_erro else 'Não'}"
+            ),
+            pergunta=(
+                "Que validações garantem que dados inválidos ou inconsistentes não sejam gravados no banco de dados "
+                "e como a equipe testou os principais fluxos antes da banca?"
+            ),
+            resposta_esperada=(
+                "Descrever validações em cliente/servidor, tratamento de exceções e cenários de testes executados."
+            ),
+        )
+    )
+
+    qtd_config = max(2, min(6, int(obter_perfil_auditoria_ativo().pilar3_apresentacao.item_3_1.qtd_perguntas_geradas)))
+    return perguntas[:qtd_config]
 
 
 def _sintetizar_parecer_deterministico(
@@ -2924,15 +3753,16 @@ def auditar_grupo_individual(
         (nome, obter_pontuacao_pilar4_aluno(turma, nome))
         for nome in avaliacao.integrantes
     ]
+    p4_cfg = obter_perfil_auditoria_ativo().pilar4_participacao
     media_4_1 = (
         round(sum(d["nota_4_1"] for _, d in dados_p4_integrantes) / len(dados_p4_integrantes), 2)
         if dados_p4_integrantes
-        else 6.4
+        else float(p4_cfg.item_4_1_fallback_sem_pdf)
     )
     media_4_2 = (
         round(sum(d["nota_4_2"] for _, d in dados_p4_integrantes) / len(dados_p4_integrantes), 2)
         if dados_p4_integrantes
-        else 6.1
+        else float(p4_cfg.item_4_2_fallback_sem_pdf)
     )
 
     if not pasta_grupo or not pasta_grupo.exists():

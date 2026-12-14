@@ -1202,3 +1202,25 @@ outra coisa, para todos os grupos que já enviaram arquivos revisados, considere
    - Na sequência imediata, a tabela **`Seu Desempenho Individual`** exibe exclusivamente as parciais individuais (`P1 Doc`, `P2 Sist`, `P3 Banca`, `P4 Sprints`), a `Nota Final`, a `Situação` e o botão `Critérios MSEP` referentes apenas ao aluno autenticado/simulado.
 3. **Validação:**
    - `oxlint -D no-unused-vars src/components/StudentLandingPage.tsx` (`0 errors`) e `npx vite build`.
+
+---
+
+## Sessão 52 — Reestruturação dos Critérios dos 4 Pilares em Parâmetros & Detalhamento Regra-a-Regra (14/12/2026)
+
+### Prompt 52 (14/12/2026 - 10:07)
+```text
+/agente-orquestrador /grill-me /goal precisamos melhorar os criterios a serem analisados em cada um dos 4 pilares (tcc, sistema, apresentação e participação). vamos melhorar em duas formas:
+- primeiro: na tela de parametros de auditoria que o mesmo padrão de visão que temos na tela de ficha de avaliação e defesa. vamos começar focando nos criterios do tcc (cada parcial e cada item que já estava sendo analisado antes, mas quero que detalhe as regras e possibilidades), depois faça o mesmo para sistema e apresentação.
+```
+
+### Decisões Consolidadas (/grill-me) e Implementação:
+1. **Esquema e Retrocompatibilidade (`backend/app/models.py`, `backend/app/auditoria_parametros.py`):**
+   - Adicionado `DetalheRegraRubrica` em `RubricaItemAvaliacao.detalhamento_regras` e detectores extras (`plano_negocios_subtopicos`, `backlog_possui_itens`, `cronograma_possui_datas`) em `AuditoriaTecnicaDetalhada` e `auditoria_profunda.py`.
+   - Expandido `PerfilAuditoriaConfig` com `pilar1_tcc` (itens `1.1`–`1.8` + 14 checkboxes de seções ABNT), `pilar2_sistema` (itens `2.1`–`2.5` + BaaS/Serverless + Whitelists), `pilar3_apresentacao` (`3.1` Sabatina, `3.2` Pitch + guia avaliador, `3.3` 7 etapas do roteiro + limites), e `pilar4_participacao` (`4.1`–`4.2` + regra SENAI), com migração automática de configs v1 para v2.
+2. **Motor 100% Configurável & Transparência Regra-a-Regra (`backend/app/tcc_auditor.py`):**
+   - Refatorado `_calcular_rubricas_deterministicas` para ler todos os limiares, faixas de nota, bônus e descontos diretamente do perfil ativo e preencher `detalhamento_regras` com impacto em pontos para cada rubrica (`1.1` a `4.2`), além de `_gerar_perguntas_arguicao` e `recalcular_totais_avaliacao`.
+3. **Tela `Parâmetros da Auditoria` Espelho da Ficha & Detalhamento na Ficha (`frontend/src/types.ts`, `frontend/src/components/ParametrosAuditoriaView.tsx`, `frontend/src/App.tsx`):**
+   - Redesenho visual no padrão exato da `Ficha de Avaliação & Defesa`: barra de perfis (`Leve`, `Normal`, `Rigoroso`), cortes MSEP + simulador recolhível, sub-abas rápidas por Pilar (`Pilar 1 • TCC`, `Pilar 2 • Sistema`, `Pilar 3 • Apresentação`, `Pilar 4 • Participação`, `Todos`) e linhas expansíveis item a item (`1.1` a `4.2`).
+   - Adicionado bloco expansível **"Detalhamento do Cálculo — Regra a Regra"** em cada rubrica na `Ficha de Avaliação & Defesa`.
+4. **Validação:**
+   - Novo teste unitário `test_parametros_granulares_4_pilares_e_detalhamento_regras` (`25/25` aprovados no `pytest`), `oxlint -D no-unused-vars` (`0 errors`) e `npx vite build`.
